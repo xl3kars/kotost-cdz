@@ -41,3 +41,38 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
             await user.cdz_input(SimpleNamespace(text="Объём информации"), state, None, None, {})
             self.assertEqual(handler.await_args.kwargs["work"], ("Объём информации", ""))
             self.assertEqual(handler.await_args.kwargs["shots"], shots)
+
+    async def test_recognized_title(self):
+        from unittest.mock import patch, AsyncMock
+        from bot import mesh
+        from bot.handlers import user
+        raw = '[{"title":"Дроби. Задания повышенной сложности","grade":"6 класс","question":"1/2 + 1/4"}]'
+        state, db, message = AsyncMock(), AsyncMock(), AsyncMock()
+        db.usage_today.return_value = 0
+        db.free_limit.return_value = 10
+        with patch.object(mesh.ai, "_call_model", AsyncMock(return_value=raw)), \
+             patch.object(mesh, "by_title", AsyncMock(return_value=None)) as search, \
+             patch.object(mesh.ai, "solve", AsyncMock(return_value="3/4")), \
+             patch.object(user, "_send_solution", AsyncMock()) as send:
+            await user._handle_task(message, AsyncMock(), db, {"id": 324561}, images=[b"img"],
+                                    state=state, kind="photo")
+            state.set_state.assert_not_awaited()
+            self.assertEqual(search.await_args.args[0], "Дроби. Задания повышенной сложности")
+            self.assertIn("Класс: 6 · Сложность: повышенная", send.await_args.args[2])
+            self.assertFalse(mesh.title_matches("Дроби", "Дроби. Задания базовой сложности",
+                                                search.await_args.kwargs["shots"]))
+
+    def test_estimates_and_album_conflicts(self):
+        from bot import mesh
+        shots = [{"estimated_grade": 7, "question": "2+2"}, {"title": "Счёт", "question": "2+2"}]
+        self.assertIn("примерно 7", mesh.describe(mesh.details(shots)))
+        self.assertTrue(mesh.compatible(["2+2"], 6, shots))
+        self.assertIsNone(mesh.details([{"grade": 7}, {"grade": 8}]))
+
+    async def test_title_only(self):
+        from unittest.mock import patch, AsyncMock
+        from bot import mesh
+        with patch.object(mesh.ai, "_call_model", AsyncMock(return_value='[{"title":"Дроби","grade":5,"difficulty":"базовая"}]')):
+            shots = await mesh.recognize([b"img"])
+        self.assertEqual(mesh.details(shots)["title"], "Дроби")
+        self.assertTrue(mesh.compatible(["1/2 + 1/4"], 5, shots))

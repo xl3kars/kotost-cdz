@@ -51,7 +51,7 @@ def card_grade(lines):
 
 
 async def fetch(title, subject, shots=()):
-    from .mesh import compatible
+    from .mesh import compatible, title_matches
     if os.getenv("MESH_BROWSER") != "1":
         return []
     async with LOCK, browser() as page:
@@ -61,7 +61,7 @@ async def fetch(title, subject, shots=()):
         links = {}
         for card in await cards.all():
             lines = [key(x) for x in (await card.inner_text()).splitlines()]
-            if (not subject or key(subject) in lines) and key(title) in lines and "цдз" in lines:
+            if (not subject or key(subject) in lines) and "цдз" in lines and any(title_matches(title, line, shots) for line in lines):
                 link = await card.evaluate("a => a.href")
                 if re.fullmatch(r"https://uchebnik\.mos\.ru/cms/materials/[a-f0-9-]+/launch", link):
                     grade = card_grade(lines)

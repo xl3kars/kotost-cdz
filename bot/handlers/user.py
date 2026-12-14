@@ -305,30 +305,42 @@ async def _handle_task(
 
         started = time.monotonic()
         try:
+            full_work = None
+            if kind == "photo" and images and state and task_text.lower() != "только фото":
+                shots = await mesh.recognize(images)
+                if shots:
+                    info = mesh.details(shots)
+                    if info is None:
+                        await status.edit_text("На скринах разные названия, классы или уровни сложности. Пришли одну работу за раз.")
+                        return
+                    if not info.get("title"):
+                        await state.set_state("mesh_screen")
+                        await state.update_data(shots=shots)
+                        await status.edit_text(
+                            mesh.describe(info) + "\n\nПришли название ЦДЗ текстом или скрин с заголовком. Отмена /cancel")
+                        return
+                    work = (info["title"], "")
+                    kind = "mesh"
             if work:
                 from ..mesh_browser import url
+                heading = ""
+                if shots:
+                    info = mesh.details(shots) or {}
+                    info["title"] = work[0]
+                    info["difficulty"] = mesh.level(info.get("difficulty"), work[0])
+                    heading = mesh.describe(info) + "\n\n"
+                    await status.edit_text(heading + "Ищу работу…")
                 full_work = await mesh.by_title(*work, shots=shots or [])
                 if not full_work:
                     link = f'<a href="{html.escape(url(work[0]))}">Открыть поиск МЭШ</a>'
-                    if not shots:
+                    if not shots or not any(x["question"] for x in shots):
                         await status.edit_text(
-                            f"Полный вариант не найден. {link}\nПришли задания в PDF или DOCX.",
+                            heading + f"Полный вариант не найден. {link}\nПришли скрин задания, PDF или DOCX.",
                             disable_web_page_preview=True)
                         return
                     visible = "\n".join(x["question"] for x in shots)
-                    solved = await ai.solve([], "Реши только видимые задания без догадок:\n" + visible)
-                    full_work = f"Полный вариант не найден. {link}\nРешение по скриншоту\n\n{solved}"
-            else:
-                full_work = None
-                if kind == "photo" and images and state and task_text.lower() != "только фото":
-                    recognized = await mesh.recognize(images)
-                    if recognized:
-                        await state.set_state("mesh_screen")
-                        await state.update_data(shots=recognized)
-                        await status.edit_text(
-                            "Похоже на ЦДЗ МЭШ. Как называется работа? Пришли полное название. "
-                            "Класс и предмет попробую найти сам. Отмена /cancel")
-                        return
+                    solved = await ai.solve(images or [], "Реши только видимые задания без догадок:\n" + visible)
+                    full_work = heading + f"Полный вариант не найден. {link}\nРешение по скриншоту\n\n{solved}"
             if document:
                 await status.edit_text(f"📄 Вижу {kind.upper()}. Решаю задания по порядку…")
                 history = []
