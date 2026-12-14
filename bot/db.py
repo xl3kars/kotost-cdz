@@ -164,6 +164,9 @@ class Database:
         self.conn.row_factory = aiosqlite.Row
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.executescript(SCHEMA)
+        columns = await self.conn.execute_fetchall("PRAGMA table_info(users)")
+        if not any(row["name"] == "text_only" for row in columns):
+            await self.conn.execute("ALTER TABLE users ADD COLUMN text_only INTEGER NOT NULL DEFAULT 0")
         await self.conn.execute(
             "INSERT OR IGNORE INTO settings(key, value) VALUES('mega_daily_limit', ?)",
             (str(settings.mega_daily_limit),),
@@ -230,6 +233,9 @@ class Database:
             return settings.mega_daily_limit
 
     # ---------- users ----------
+
+    async def set_text_only(self, uid: int, enabled: bool) -> None:
+        await self._write("UPDATE users SET text_only=? WHERE id=?", (int(enabled), uid))
 
     async def get_user(self, user_id: int) -> dict | None:
         return await self._fetchone(

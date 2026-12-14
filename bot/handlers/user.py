@@ -17,7 +17,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InputMediaPhoto, Mes
 from .. import ai, draw
 from ..config import settings
 from ..db import Database, has_mega, today_key
-from ..keyboards import back_menu, main_menu, sub_menu, free_limit_menu, profile_menu
+from ..keyboards import back_menu, main_menu, sub_menu, free_limit_menu, profile_menu, answer_settings
 from ..texts import (
     help_text,
     limit_reached_text,
@@ -290,6 +290,7 @@ async def _handle_task(
                 return
 
         account = await db.get_user(uid) or user
+        text_only = bool(account.get("text_only"))
         metered = not is_admin and not has_mega(account)
         day, expires = _extra.pop((uid, message.chat.id), ("", 0))
         approved = day == today_key() and expires > time.monotonic()
@@ -404,7 +405,7 @@ async def _handle_task(
         status = await message.answer(_READING if kind == "text" else "⏳ <i>Смотрю задание…</i>")
         started = time.monotonic()
         try:
-            diagram_spec = {}
+            diagram_spec = None if text_only else {}
             photo_answer = None
             full_work = None
             if kind == "photo" and images and state and task_text.lower() != "только фото":
@@ -504,7 +505,10 @@ async def _handle_task(
             return
 
         async def send_result(diagram=None):
-            await _send_solution(message, status, answer, diagram)
+            if text_only:
+                await _send_text_answer(message, status, draw.telegram_fractions(answer))
+            else:
+                await _send_solution(message, status, answer, diagram)
             await delivered(kind, duration_ms)
             log.info("solved user=%s kind=%s ms=%s", uid, kind, duration_ms)
 
@@ -520,6 +524,10 @@ async def _handle_task(
         else:
             _remember(uid, "user", task_text)
         _remember(uid, "assistant", answer)
+
+        if text_only:
+            await send_result()
+            return
 
         if diagram_spec:
             try:
@@ -637,6 +645,33 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     is_admin = bool(message.from_user and message.from_user.id in settings.admin_ids)
     name = (message.from_user.first_name if message.from_user else "") or "друг"
     await message.answer(start_text(name), reply_markup=main_menu(is_admin))
+
+
+_SETTINGS_TEXT = (
+    "⚙️ <b>Настройки ответов</b>\n\n"
+    "⚡ <b>Быстрый ответ</b>\n"
+    "Сразу пришлю решение текстом, без картинок и чертежей.\n\n"
+    "🖼 <b>С картинками</b>\n"
+    "Приложу карточку с решением и, если нужно, чертёж. Это займёт чуть больше времени.\n\n"
+    "<i>Если отдельно попросишь нарисовать картинку, я сделаю это в любом режиме.</i>"
+)
+
+
+@router.message(Command("settings"))
+async def cmd_settings(message: Message, user: dict) -> None:
+    await message.answer(_SETTINGS_TEXT, reply_markup=answer_settings(bool(user.get("text_only"))))
+
+
+@router.callback_query(F.data.in_({"menu:settings", "answers:fast", "answers:images"}))
+async def cb_settings(call: CallbackQuery, user: dict, db: Database) -> None:
+    fast = bool(user.get("text_only"))
+    if call.data == "menu:settings":
+        await call.answer()
+    else:
+        fast = call.data == "answers:fast"
+        await db.set_text_only(call.from_user.id, fast)
+        await call.answer("⚡ Быстрый ответ включён" if fast else "🖼 Ответы с картинками включены")
+    await safe_edit(call, _SETTINGS_TEXT, answer_settings(fast))
 
 
 @router.message(Command("changelog"))

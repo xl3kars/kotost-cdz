@@ -24,6 +24,7 @@ from .net import system_proxy
 
 USER_COMMANDS = [
     BotCommand(command="start", description="🐾 Главное меню"),
+    BotCommand(command="settings", description="⚙️ Настройки ответов"),
     BotCommand(command="cdz", description="📚 Найти ЦДЗ"),
     BotCommand(command="changelog", description="✨ Что нового в боте"),
     BotCommand(command="help", description="💡 Как отправить задание"),

@@ -13,9 +13,20 @@ def main_menu(is_admin: bool) -> InlineKeyboardMarkup:
     kb.button(text="💰 Баланс", callback_data="menu:wallet")
     kb.button(text="🆓 Free · 💎 Mega", callback_data="menu:sub")
     kb.button(text="💡 Как пользоваться", callback_data="menu:help")
+    kb.button(text="⚙️ Настройки", callback_data="menu:settings")
     if is_admin:
         kb.button(text="🛠 Админ-панель", callback_data="adm:home")
     kb.adjust(2, 2, 1)
+    return kb.as_markup()
+
+
+def answer_settings(text_only: bool) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for fast, label, mode in ((True, "⚡ Быстрый ответ", "fast"), (False, "🖼 С картинками", "images")):
+        mark = "  ✓" if text_only == fast else ""
+        kb.button(text=label + mark, callback_data="answers:" + mode)
+    kb.button(text="⬅️ В меню", callback_data="menu:home")
+    kb.adjust(1)
     return kb.as_markup()
 
 
