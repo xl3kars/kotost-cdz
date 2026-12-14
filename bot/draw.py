@@ -636,23 +636,33 @@ def _font_file(bold: bool = True) -> str | None:
     return None
 
 
-def _tile_marks(image, text=WATERMARK, opacity=32):
-    """Repeat the handle across the interior as well as the edges."""
+def _tile_marks(image, text=WATERMARK, opacity=54):
+    """Cover the whole image with staggered rows, including short solution cards."""
     from PIL import Image, ImageDraw
 
-    size = max(12, min(44, image.width // 43))
+    size = max(12, min(54, round(image.width / 38)))
     font = _font(size, bold=True)
-    tile = Image.new("RGBA", (int(font.getlength(text)) + size, size * 2))
+    tile = Image.new("RGBA", (math.ceil(font.getlength(text)) + size, size * 2))
     ImageDraw.Draw(tile).text(
         (tile.width // 2, size), text, font=font, anchor="mm",
-        fill=(26, 54, 91, opacity), stroke_width=1, stroke_fill=(255, 255, 255, opacity),
+        fill=(26, 54, 91, opacity), stroke_width=max(1, size // 20),
+        stroke_fill=(255, 255, 255, opacity),
     )
     tile = tile.rotate(23, expand=True, resample=Image.Resampling.BICUBIC)
-    dx, dy = tile.width + size * 3, min(size * 7, max(tile.height, image.height // 3))
-    for row, y in enumerate(range((image.height % dy) // 2, image.height + dy // 2, dy)):
-        offset = (image.width - tile.width) // 2 + (row % 2) * dx // 2
-        for x in range(offset % dx - dx, image.width, dx):
-            image.paste(tile, (x, y - tile.height // 2), tile)
+    bounds = tile.getbbox()
+    if bounds is None:
+        return
+    tile = tile.crop(bounds)
+    columns = max(1, round(image.width / (tile.width + 2 * size)))
+    rows = max(1, math.ceil(image.height / (5.5 * size)))
+    dx = image.width / columns
+    dy = image.height / rows
+    for row in range(rows):
+        stagger = row % 2 if columns > 1 else 0
+        y = round((row + .5) * dy - tile.height / 2)
+        for col in range(columns + stagger):
+            x = round((col + .5 - stagger * .5) * dx - tile.width / 2)
+            image.paste(tile, (x, y), tile)
 
 
 def watermark_image(data: bytes, text: str = WATERMARK) -> bytes:
@@ -702,8 +712,9 @@ def watermark_image(data: bytes, text: str = WATERMARK) -> bytes:
         font=font,
         fill=(255, 255, 255, 235),
     )
-    image = Image.alpha_composite(image, overlay).convert("RGB")
-    _tile_marks(image, text, 66)
+    image = image.convert("RGB")
+    _tile_marks(image, text, opacity=94)
+    image.paste(overlay, (0, 0), overlay)
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
@@ -876,6 +887,9 @@ def _width(token, font):
     return font.getlength(token)
 
 
+_CARD_HALO = {"stroke_width": 2, "stroke_fill": "white"}
+
+
 def _draw_fraction(painter, token, x, axis, width, font, color):
     """Align the visible ink on both sides of the same horizontal axis."""
     top, bottom = _fraction_parts(token)
@@ -885,7 +899,7 @@ def _draw_fraction(painter, token, x, axis, width, font, color):
         left, upper, right, lower = font.getbbox(part)
         xpos = round(mid - (left + right) / 2)
         ypos = axis - gap - lower if above else axis + gap - upper
-        painter.text((xpos, ypos), part, font=font, fill=color)
+        painter.text((xpos, ypos), part, font=font, fill=color, **_CARD_HALO)
     inset = round(font.size * .12)
     painter.line((round(x + inset), axis, round(x + width - inset), axis),
                  fill=color, width=max(2, round(font.size / 16)))
@@ -1136,9 +1150,8 @@ def _paint_page(lines, font_size, line_height, width, pad, title_height, diagram
     )
 
     # Watermarks stay behind the digits and bars, never across their ink.
-    fractions = any("⁄" in token for _, row in lines for token, _, _ in row)
-    _tile_marks(canvas, opacity=16 if fractions else 32)
-    draw.text((pad, 48), header, font=_font(title_font_size, bold=True), fill="#111827")
+    _tile_marks(canvas)
+    draw.text((pad, 48), header, font=_font(title_font_size, bold=True), fill="#111827", **_CARD_HALO)
     draw.line((pad, 48 + title_height - 18, width - pad, 48 + title_height - 18), fill="#e5e7eb", width=2)
 
     y0 = pad + title_height
@@ -1154,18 +1167,18 @@ def _paint_page(lines, font_size, line_height, width, pad, title_height, diagram
                 sign = "−" if text == "-" else text
                 left, top, right, bottom = font.getbbox(sign)
                 draw.text((round(x + (w - left - right) / 2), round(cy - (top + bottom) / 2)),
-                          sign, font=font, fill=color)
+                          sign, font=font, fill=color, **_CARD_HALO)
             else:
-                draw.text((x, cy), text, anchor="lm", font=font, fill=color)
+                draw.text((x, cy), text, anchor="lm", font=font, fill=color, **_CARD_HALO)
             x += w
 
     if diagram_img is not None:
         dy = y0 + text_height + 22
         canvas.paste(diagram_img, (pad, dy))
 
-    wm_font = _font(21, bold=True)
+    wm_font = _font(24, bold=True)
     wm_w = draw.textlength(WATERMARK, font=wm_font)
-    draw.text((width - pad - wm_w, height - 56), WATERMARK, font=wm_font, fill="#94a3b8")
+    draw.text((width - pad - wm_w, height - 59), WATERMARK, font=wm_font, fill="#64748b", **_CARD_HALO)
 
     out = io.BytesIO()
     canvas.save(out, format="PNG", compress_level=2)
