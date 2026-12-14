@@ -4,12 +4,15 @@ import logging
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
 from ..config import settings
-from ..db import Database
-from ..keyboards import sub_menu
-from ..texts import fmt_dt, sub_text
+from ..db import Database, TOPUPS
+from .. import backup
+from ..keyboards import sub_menu, wallet_menu
+from ..texts import fmt_dt, wallet_text
+from ..utils.messages import safe_edit
 
 router = Router(name="payments")
 log = logging.getLogger(__name__)
@@ -31,12 +34,23 @@ PLANS: dict[str, dict] = {
 }
 
 
+for amount, stars in TOPUPS.items():
+    PLANS[f"wallet{amount}"] = {
+        "amount": amount,
+        "stars": stars,
+        "title": f"КотостьЦДЗ · +{amount} ₽",
+        "description": f"{amount} запросов по 1 ₽. Только для оплаты ответов в боте. Без вывода и автопродления.",
+    }
+
+
 def _parse_payload(payload: str | None) -> tuple[str, int] | None:
     parts = (payload or "").split(":")
-    if len(parts) != 3 or parts[0] != "mega":
+    if len(parts) != 3 or parts[0] not in ("mega", "wallet"):
         return None
     plan, uid_raw = parts[1], parts[2]
-    if plan not in PLANS or not uid_raw.isdigit():
+    if plan not in PLANS or not uid_raw.isdecimal() or len(uid_raw) > 20:
+        return None
+    if parts[0] != ("wallet" if "amount" in PLANS[plan] else "mega"):
         return None
     return plan, int(uid_raw)
 
@@ -49,15 +63,59 @@ def _period_text(days: int | None, user: dict | None) -> str:
     return f"на {days} дней"
 
 
-@router.message(Command("buy"))
-async def cmd_buy(message: Message, db: Database, user: dict) -> None:
+@router.message(Command("balance", "buy"))
+async def cmd_buy(message: Message, user: dict) -> None:
+    await message.answer(wallet_text(user), reply_markup=wallet_menu())
+
+
+@router.callback_query(F.data == "menu:wallet")
+async def wallet(call: CallbackQuery, user: dict) -> None:
+    await call.answer()
+    await safe_edit(call, wallet_text(user), wallet_menu())
+
+
+@router.message(Command("paysupport"))
+async def support(message: Message) -> None:
     await message.answer(
-        sub_text(user, await db.free_limit(), await db.mega_limit()),
-        reply_markup=sub_menu(),
+        "🧾 <b>Помощь с оплатой</b>\n\n"
+        "Проверь /balance. Если деньги не зачислены, укажи дату, сумму и номер операции из квитанции Telegram. "
+        "Пароли и коды входа не нужны.\n\n"
+        f'<a href="tg://user?id={min(settings.admin_ids)}">Написать администратору</a>'
     )
 
 
+TERMS = (
+    "📋 <b>Условия оплаты</b>\n\n"
+    "Первые 100 запросов бесплатны один раз на аккаунт. Затем за отправленный ответ "
+    "списывается 1 ₽ с внутреннего баланса. Повторный вопрос считается новым запросом. "
+    "Файл или альбом считается одним запросом. При технической ошибке списания нет.\n\n"
+    "Оплата в Telegram Stars разовая. Баланс действует только в этом боте, без вывода. "
+    "Пока действует Mega, остаток сохраняется. ИИ может ошибаться, проверяй решения.\n\n"
+    "Вопросы об оплате и возврате — /paysupport."
+)
+
+
+@router.message(Command("terms"))
+async def terms(message: Message):
+    await message.answer(TERMS)
+
+
 @router.callback_query(F.data.startswith("pay:"))
+async def show_order(call: CallbackQuery) -> None:
+    plan = call.data.split(":", 1)[1]
+    info = PLANS.get(plan)
+    if not info:
+        await call.answer("Пакет недоступен", show_alert=True)
+        return
+    await call.answer()
+    kb = InlineKeyboardBuilder()
+    kb.button(text=f"Согласен · К оплате {info['stars']} ⭐", callback_data=f"invoice:{plan}")
+    kb.button(text="Назад", callback_data="menu:wallet" if "amount" in info else "menu:sub")
+    kb.adjust(1)
+    await safe_edit(call, f"<b>{info['title']}  ·  {info['stars']} ⭐</b>\n\n" + TERMS, kb.as_markup())
+
+
+@router.callback_query(F.data.startswith("invoice:"))
 async def cb_buy(call: CallbackQuery, bot: Bot) -> None:
     plan = (call.data or "").split(":", 1)[1]
     info = PLANS.get(plan)
@@ -66,11 +124,12 @@ async def cb_buy(call: CallbackQuery, bot: Bot) -> None:
         return
     await call.answer()
     try:
+        prefix = "wallet" if "amount" in info else "mega"
         await bot.send_invoice(
             chat_id=call.from_user.id,
             title=info["title"],
             description=info["description"],
-            payload=f"mega:{plan}:{call.from_user.id}",
+            payload=f"{prefix}:{plan}:{call.from_user.id}",
             provider_token="",
             currency="XTR",
             prices=[
@@ -139,7 +198,6 @@ async def on_paid(message: Message, db: Database, bot: Bot) -> None:
 
     plan, _ = parsed
     info = PLANS[plan]
-    days = info["days"]
     if payment.currency != "XTR" or payment.total_amount != int(info["stars"]):
         log.warning(
             "payment amount mismatch user=%s plan=%s amount=%s",
@@ -148,6 +206,26 @@ async def on_paid(message: Message, db: Database, bot: Bot) -> None:
             payment.total_amount,
         )
 
+        await message.answer("Сумма платежа не совпала со счётом. Обратись в /paysupport.")
+        return
+
+    if "amount" in info:
+        amount = info["amount"]
+        is_new = await db.top_up(payment.telegram_payment_charge_id, uid, payment.total_amount, amount)
+        user = await db.get_user(uid)
+        if is_new and backup.enabled():
+            if not await backup.upload(db):
+                log.error("Wallet backup pending for user %s", uid)
+        receipt = (f"✅ <b>Зачислено {amount} ₽</b> за {payment.total_amount} ⭐"
+                   if is_new else "Этот платёж уже учтён.")
+        await message.answer(
+            f"{receipt}\n\n💰 Баланс  <b>{user['balance']} ₽</b>\n"
+            f"🎁 Бесплатных запросов осталось  <b>{user['free_left']}</b>",
+            reply_markup=wallet_menu(),
+        )
+        return
+
+    days = info["days"]
     is_new, user = await db.apply_payment(
         payment.telegram_payment_charge_id,
         uid,
@@ -170,6 +248,8 @@ async def on_paid(message: Message, db: Database, bot: Bot) -> None:
         )
     await message.answer(text, reply_markup=sub_menu())
 
+    if not is_new:
+        return
     for admin_id in settings.admin_ids:
         try:
             await bot.send_message(

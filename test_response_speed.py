@@ -6,6 +6,7 @@ from bot.handlers import user
 class ResponseSpeedTests(unittest.IsolatedAsyncioTestCase):
     async def run_photo(self, uid, answer):
         message, db = AsyncMock(), AsyncMock()
+        db.get_user.return_value = {"free_left": 100, "balance": 0}
         db.usage_today.return_value = 0
         db.free_limit.return_value = 10
         events = []

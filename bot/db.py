@@ -9,6 +9,9 @@ from .config import settings
 
 DAY_TZ = timezone(timedelta(hours=settings.day_tz_offset))
 
+# One-time grant starts on migration, regardless of earlier lifetime solves.
+TOPUPS = {100: 50, 300: 100}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY,
@@ -59,6 +62,37 @@ CREATE TABLE IF NOT EXISTS payments (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
+
+CREATE TABLE IF NOT EXISTS wallets (
+    user_id INTEGER PRIMARY KEY,
+    free_left INTEGER NOT NULL DEFAULT 100 CHECK(free_left BETWEEN 0 AND 100),
+    balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0)
+);
+INSERT OR IGNORE INTO wallets(user_id) SELECT id FROM users;
+CREATE TRIGGER IF NOT EXISTS init_wallet AFTER INSERT ON users BEGIN
+    INSERT OR IGNORE INTO wallets(user_id) VALUES(NEW.id);
+END;
+
+-- The payment and credit are one SQLite statement. Charge IDs are unique.
+CREATE TRIGGER IF NOT EXISTS credit_wallet AFTER INSERT ON payments
+WHEN NEW.plan IN ('wallet:100','wallet:300') BEGIN
+    INSERT INTO wallets(user_id,balance)
+    VALUES(NEW.user_id,CAST(substr(NEW.plan,8) AS INTEGER))
+    ON CONFLICT(user_id) DO UPDATE SET balance=balance+excluded.balance;
+END;
+
+CREATE TABLE IF NOT EXISTS billed_requests (
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    paid INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, chat_id, message_id)
+);
+CREATE TRIGGER IF NOT EXISTS debit_wallet AFTER INSERT ON billed_requests BEGIN
+    UPDATE wallets SET free_left=free_left-(1-NEW.paid), balance=balance-NEW.paid
+    WHERE user_id=NEW.user_id;
+END;
 """
 
 
@@ -125,7 +159,7 @@ class Database:
 
     async def connect(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = await aiosqlite.connect(self.path)
+        self.conn = await aiosqlite.connect(self.path, isolation_level=None)
         self.conn.row_factory = aiosqlite.Row
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.executescript(SCHEMA)
@@ -205,7 +239,33 @@ class Database:
     # ---------- users ----------
 
     async def get_user(self, user_id: int) -> dict | None:
-        return await self._fetchone("SELECT * FROM users WHERE id = ?", (int(user_id),))
+        return await self._fetchone(
+            "SELECT u.*,w.free_left,w.balance FROM users u JOIN wallets w ON u.id=w.user_id WHERE u.id=?",
+            (int(user_id),),
+        )
+
+    async def debit_request(self, uid: int, chat_id: int, message_id: int) -> bool:
+        """Charge a delivered answer once, exhausting the gift before paid credit."""
+        cur = await self._conn().execute(
+            "INSERT INTO billed_requests(user_id,chat_id,message_id,paid,created_at) "
+            "SELECT user_id,?,?,free_left=0,? FROM wallets "
+            "WHERE user_id=? AND (free_left>0 OR balance>0) "
+            "ON CONFLICT(user_id,chat_id,message_id) DO NOTHING",
+            (chat_id, message_id, iso(utcnow()), uid),
+        )
+        self.revision += cur.rowcount
+        return cur.rowcount == 1
+
+    async def top_up(self, charge_id: str, uid: int, stars: int, amount: int) -> bool:
+        if not charge_id or amount not in TOPUPS or TOPUPS[amount] != stars:
+            raise ValueError("Invalid Stars payment")
+        cur = await self._conn().execute(
+            "INSERT INTO payments(charge_id,user_id,stars,plan,created_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(charge_id) DO NOTHING",
+            (charge_id, uid, stars, f"wallet:{amount}", iso(utcnow())),
+        )
+        self.revision += cur.rowcount
+        return cur.rowcount == 1
 
     async def upsert_user(
         self,
@@ -310,33 +370,19 @@ class Database:
     ) -> tuple[bool, dict | None]:
         """Начисляет Mega по платежу. Повторный charge_id не продлевает подписку."""
         uid = int(user_id)
-        conn = self._conn()
-        now = utcnow()
-        try:
-            await conn.execute(
-                "INSERT INTO payments(charge_id, user_id, stars, plan, days, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
-                (charge_id, uid, int(stars), plan, days, iso(now)),
+        await self.ensure_user(uid)
+        async with aiosqlite.connect(self.path, timeout=10) as conn:
+            cur = await conn.execute(
+                "INSERT INTO payments(charge_id,user_id,stars,plan,days,created_at) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(charge_id) DO NOTHING",
+                (charge_id, uid, int(stars), plan, days, iso(utcnow())),
             )
-        except aiosqlite.IntegrityError:
-            await conn.rollback()
-            return False, await self.get_user(uid)
-
-        user = await self.get_user(uid)
-        if user is None:
-            await conn.execute(
-                "INSERT INTO users"
-                "(id, username, first_name, last_name, created_at, last_seen_at) "
-                "VALUES(?, NULL, '', NULL, ?, ?)",
-                (uid, iso(now), iso(now)),
-            )
-            user = await self.get_user(uid)
-        until = mega_until(user.get("sub_until") if user else None, days, now)
-        await conn.execute(
-            "UPDATE users SET sub_plan = 'mega', sub_until = ? WHERE id = ?",
-            (iso(until), uid),
-        )
-        await conn.commit()
+            if cur.rowcount == 0:
+                return False, await self.get_user(uid)
+            row = await (await conn.execute("SELECT sub_until FROM users WHERE id=?", (uid,))).fetchone()
+            until = mega_until(row[0], days)
+            await conn.execute("UPDATE users SET sub_plan='mega', sub_until=? WHERE id=?", (iso(until), uid))
+            await conn.commit()
         self.revision += 1
         return True, await self.get_user(uid)
 
@@ -416,11 +462,12 @@ class Database:
         return [int(r["id"]) for r in rows]
 
     async def backup_bytes(self) -> bytes:
-        """Сливает WAL и отдаёт содержимое базы для бэкапа."""
-        conn = self._conn()
-        await conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        await conn.commit()
-        return self.path.read_bytes()
+        """Take a consistent snapshot while polling continues."""
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(":memory:")) as snapshot:
+            await self._conn().backup(snapshot)
+            return snapshot.serialize()
 
     async def stats(self) -> dict:
         day = day_start_iso()

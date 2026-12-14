@@ -406,7 +406,8 @@ async def cb_limit(
     if kind == "mega":
         key, title, current = "mega_daily_limit", "Mega", await db.mega_limit()
     else:
-        key, title, current = "free_daily_limit", "Free", await db.free_limit()
+        await call.answer("Теперь каждому доступно 100 бесплатных запросов на аккаунт.", show_alert=True)
+        return
     await state.set_state(AdminStates.set_limit)
     await state.update_data(limit_key=key, limit_title=title)
     await call.answer()

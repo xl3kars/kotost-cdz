@@ -4,18 +4,37 @@ from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .config import settings
+from .db import TOPUPS
 
 
 def main_menu(is_admin: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="👤 Профиль", callback_data="menu:profile")
-    kb.button(text="💎 Подписка", callback_data="menu:sub")
-    kb.button(text="ℹ️ Помощь", callback_data="menu:help")
+    kb.button(text="👤 Мой профиль", callback_data="menu:profile")
+    kb.button(text="💰 Баланс", callback_data="menu:wallet")
+    kb.button(text="💎 Mega", callback_data="menu:sub")
+    kb.button(text="💡 Как пользоваться", callback_data="menu:help")
     if is_admin:
         kb.button(text="🛠 Админ-панель", callback_data="adm:home")
-        kb.adjust(2, 1, 1)
-    else:
-        kb.adjust(2, 1)
+    kb.adjust(2, 2, 1)
+    return kb.as_markup()
+
+
+def profile_menu() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="⭐ Пополнить баланс", callback_data="menu:wallet")
+    kb.button(text="💎 Mega", callback_data="menu:sub")
+    kb.button(text="🏠 В меню", callback_data="menu:home")
+    kb.adjust(1, 2)
+    return kb.as_markup()
+
+
+def wallet_menu() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for amount, stars in TOPUPS.items():
+        kb.button(text=f"+{amount} ₽  ·  {stars} ⭐", callback_data=f"pay:wallet{amount}")
+    kb.button(text="👤 Профиль", callback_data="menu:profile")
+    kb.button(text="🏠 В меню", callback_data="menu:home")
+    kb.adjust(1, 1, 2)
     return kb.as_markup()
 
 
@@ -29,7 +48,7 @@ def sub_menu() -> InlineKeyboardMarkup:
         text=f"♾ Навсегда · {settings.mega_stars_forever} ⭐",
         callback_data="pay:forever",
     )
-    kb.button(text="🆓 Что даёт Free", callback_data="menu:free")
+    kb.button(text="💰 Пополнить баланс", callback_data="menu:wallet")
     kb.button(text="⬅️ В меню", callback_data="menu:home")
     kb.adjust(1, 1, 1, 1)
     return kb.as_markup()
@@ -55,7 +74,6 @@ def admin_home_kb() -> InlineKeyboardMarkup:
     kb.button(text="🎁 Выдать Mega", callback_data="adm:grant")
     kb.button(text="⛔️ Блокировки", callback_data="adm:blocked:0")
     kb.button(text="📢 Рассылка", callback_data="adm:cast")
-    kb.button(text="⚙️ Лимит Free", callback_data="adm:limit:free")
     kb.button(text="⚙️ Лимит Mega", callback_data="adm:limit:mega")
     kb.button(text="⬅️ В меню", callback_data="menu:home")
     kb.adjust(2, 2, 2, 2, 1)

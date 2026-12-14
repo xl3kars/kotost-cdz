@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from datetime import datetime
 
 from .config import settings
@@ -22,7 +23,7 @@ def mega_status(user: dict) -> str:
         return f"💎 Mega до <b>{fmt_dt(user['sub_until'])}</b>"
     if user.get("sub_plan") == "mega":
         return "⌛️ Mega истекла"
-    return "🆓 Бесплатная"
+    return "Оплата за запрос"
 
 
 def mega_until_text(user: dict) -> str:
@@ -44,112 +45,89 @@ def limit_value_text(limit: int) -> str:
 
 def start_text(name: str) -> str:
     return (
-        f"<b>Привет, {name}!</b> 🤖\n\n"
-        "Я — <b>КотостьЦДЗ</b>, твой ИИ-помощник с домашкой.\n\n"
-        "📸 Отправь <b>фото или скриншот задания</b> — даже рукописный текст — "
-        "я прочитаю и решу.\n"
-        "✍️ Или напиши условие обычным текстом.\n\n"
-        "<b>Что умею:</b>\n"
-        "• математика, физика, химия, языки, история и другое\n"
-        "• степени и корни: x², m¹⁰, √x, ∛8, 10⁻³\n"
-        "• дроби: ½, ⅔, ⅞, 5⁄8 и алгебраические дроби\n"
-        "• помню прошлое задание: «переделай», «объясни подробнее»\n"
-        "• рисую чертежи и картинки: «нарисуй чертёж» — решение и чертёж "
-        "придут одним сообщением\n"
-        "• оформляю формулы моноширинным стилем, а ответ — с галочкой ✅\n"
-        "• скрин ЦДЗ МЭШ — спрошу название работы\n"
-        "• PDF до 10 страниц или DOCX — решу задания по порядку\n"
-        "• несколько фото одного задания — отправляй альбомом\n"
-        "• пошаговое решение с пояснениями\n\n"
-        "💎 Mega — без дневного лимита. Оплата звёздами Telegram.\n\n"
-        "Выбери действие кнопкой ниже 👇"
+        f"🐾 <b>Привет, {html.escape(name)}!</b>\n\n"
+        "Я КотостьЦДЗ. Помогу разобраться с домашкой и покажу решение по шагам.\n\n"
+        "📷 Пришли фото, скрин ЦДЗ или условие текстом.\n"
+        "📎 Целую работу можно отправить в PDF или DOCX.\n"
+        "📐 Для геометрии добавлю чертёж.\n\n"
+        "🎁 <b>Первые 100 запросов бесплатно</b>\n"
+        "Затем 1 ₽ за ответ с баланса бота.\n\n"
+        "/cdz — найти ЦДЗ   ·   /changelog — что нового"
     )
 
 
 def help_text(free_limit: int) -> str:
     return (
-        "ℹ️ <b>Как пользоваться</b>\n\n"
-        "Можно прислать PDF или DOCX до 15 МБ. Для PDF максимум 10 страниц.\n"
-        "Для ЦДЗ оставь на скрине логотип МЭШ. Подпись «только фото» отключает поиск.\n"
-        "1. Отправь фото задания: скриншот, фото страницы или рукопись.\n"
-        "2. Можно отправить несколько фото одним альбомом — я учту все.\n"
-        "3. Либо просто напиши условие текстом.\n"
-        "4. Через несколько секунд придёт решение с шагами.\n\n"
-        "<b>Советы:</b>\n"
-        "• Снимай ровно и без бликов — так точнее распознаётся почерк.\n"
-        "• Если что-то не читается, добавь это в подпись к фото.\n"
-        "• Степени и корни можно писать как x^2, √x — в решении оформлю красиво.\n"
-        "• Дроби пиши как 1/2 или 3/4 — я оформлю их как ½ и ¾.\n\n"
-        "<b>Продолжение диалога:</b>\n"
-        "• «переделай задание», «реши другим способом», «объясни подробнее» — "
-        "я помню прошлое задание и не попрошу прислать его заново.\n"
-        "• «нарисуй чертёж» или «нарисуй картинку» — пришлю изображение "
-        "вместе с решением в одном сообщении; на картинке будет подпись "
-        "@kotostcdz_bot.\n\n"
-        f"Лимит Free: <b>{limit_value_text(free_limit)}</b> заданий в день.\n"
-        "💎 Mega снимает лимит. Оформить можно звёздами Telegram в разделе «Подписка»."
+        "💡 <b>Как получить решение</b>\n\n"
+        "📸 Сними всё условие без бликов. Несколько фото одного задания отправь альбомом.\n\n"
+        "📚 Для ЦДЗ оставь на скрине логотип МЭШ и название работы. "
+        "Подпись «только фото» отключит поиск.\n\n"
+        "📎 PDF до 10 страниц или DOCX отправь отдельным файлом до 15 МБ.\n\n"
+        "💬 Можно попросить объяснить шаг или решить другим способом. "
+        "Это отдельный запрос. Альбом или файл считается одним запросом.\n\n"
+        "🎁 100 бесплатных запросов на аккаунт. Затем 1 ₽ за ответ. "
+        "Меню и ошибки не расходуют баланс.\n"
+        "/balance — баланс   ·   /paysupport — помощь с оплатой"
+    )
+
+
+def wallet_summary(user: dict) -> str:
+    remaining = user.get("free_left", 100)
+    if user["id"] in settings.admin_ids:
+        rate = "🛠 Администратор · без списаний"
+    elif has_mega(user):
+        rate = f"{mega_status(user)} · без списаний"
+    elif remaining:
+        rate = "Сначала расходуются бесплатные запросы."
+    else:
+        rate = "Стоимость ответа — 1 ₽."
+    return (
+        f"💰 Баланс  <b>{user.get('balance', 0)} ₽</b>\n"
+        f"🎁 Бесплатно осталось  <b>{remaining} из 100</b>\n"
+        f"{rate}"
+    )
+
+
+def wallet_text(user: dict) -> str:
+    return (
+        "⭐ <b>Пополнение баланса</b>\n\n" + wallet_summary(user) +
+        "\n\n<b>Выбери пакет</b>\n"
+        "100 ₽  ·  50 ⭐  ·  100 запросов\n"
+        "300 ₽  ·  100 ⭐  ·  300 запросов\n"
+        "Для 300 запросов экономия составит 50 ⭐.\n\n"
+        "После первых 100 бесплатных запросов каждый ответ стоит 1 ₽. "
+        "Это внутренний баланс бота, вывести его нельзя. "
+        "Оплата разовая, без автосписаний звёзд.\n\n"
+        "Помощь с оплатой /paysupport"
     )
 
 
 def profile_text(user: dict, used: int, free_limit: int) -> str:
-    if has_mega(user):
-        sub = mega_status(user)
-        limit = "безлимит"
-    elif user.get("sub_plan") == "mega":
-        sub = "⌛️ Mega истекла"
-        limit = limit_value_text(free_limit)
-    else:
-        sub = "🆓 Бесплатная"
-        limit = limit_value_text(free_limit)
-
     return (
-        f"👤 <b>{full_name(user)}</b>\n"
-        f"🆔 <code>{user['id']}</code>\n\n"
-        f"Тариф: {sub}\n"
-        f"Сегодня: <b>{used}</b> / {limit}\n"
-        f"Всего решено: <b>{user['solves_total']}</b>\n"
-        f"В боте с: {fmt_dt(user['created_at'])}"
+        f"🐾 <b>{html.escape(full_name(user))}</b>\n"
+        f"ID <code>{user['id']}</code>  ·  с {fmt_dt(user['created_at'])[:10]}\n\n"
+        f"{wallet_summary(user)}\n\n"
+        "📊 <b>Твои решения</b>\n"
+        f"За сегодня  <b>{used}</b>   ·   За всё время  <b>{user['solves_total']}</b>"
     )
 
 
 def sub_text(user: dict, free_limit: int, mega_limit: int) -> str:
-    if has_mega(user):
-        current = mega_status(user)
-    elif user.get("sub_plan") == "mega":
-        current = "⌛️ Mega истекла"
-    else:
-        current = "🆓 Free"
-    mega_tasks = (
-        "без дневного лимита" if mega_limit <= 0 else f"{mega_limit} заданий в день"
-    )
+    limit = f"{mega_limit} запросов в день" if mega_limit else "без дневного лимита"
     return (
-        "💎 <b>Подписка КотостьЦДЗ</b>\n\n"
-        "🆓 <b>Free</b>\n"
-        f"• {limit_value_text(free_limit)} заданий в день\n"
-        "• все предметы и распознавание почерка\n\n"
-        "💎 <b>Mega</b>\n"
-        f"• {mega_tasks}\n"
-        "• приоритетная обработка\n\n"
-        "⭐ <b>Оплата звёздами Telegram</b>\n"
-        f"• Mega на 90 дней — <b>{settings.mega_stars_90}</b> ⭐\n"
-        f"• Mega навсегда — <b>{settings.mega_stars_forever}</b> ⭐\n\n"
-        f"Сейчас у тебя: {current}\n\n"
-        "Нажми кнопку ниже — звёзды спишутся с баланса Telegram."
+        "💎 <b>КотостьЦДЗ Mega</b>\n\n"
+        f"Сейчас  {mega_status(user)}\n\n"
+        f"С Mega можно решать задания {limit}. Бесплатные запросы и баланс сохраняются.\n\n"
+        f"90 дней  ·  <b>{settings.mega_stars_90} ⭐</b>\n"
+        f"Навсегда  ·  <b>{settings.mega_stars_forever} ⭐</b>\n\n"
+        "Можно и без подписки. Первые 100 запросов бесплатны, затем 1 ₽ за ответ."
     )
 
 
 def user_card_text(user: dict, used: int, free_limit: int) -> str:
     username = f"@{user['username']}" if user.get("username") else "—"
     status = "⛔️ Заблокирован" if user.get("is_blocked") else "✅ Активен"
-    if has_mega(user):
-        sub = mega_status(user)
-        limit = "безлимит"
-    elif user.get("sub_plan") == "mega":
-        sub = "⌛️ Mega истекла"
-        limit = limit_value_text(free_limit)
-    else:
-        sub = "🆓 Free"
-        limit = limit_value_text(free_limit)
+    sub = mega_status(user)
 
     block_reason = ""
     if user.get("is_blocked") and user.get("block_reason"):
@@ -158,12 +136,12 @@ def user_card_text(user: dict, used: int, free_limit: int) -> str:
     return (
         "👤 <b>Пользователь</b>\n\n"
         f"🆔 <code>{user['id']}</code>\n"
-        f"Имя: <b>{full_name(user)}</b> · {username}\n"
+        f"Имя: <b>{html.escape(full_name(user))}</b> · {username}\n"
         f"Регистрация: {fmt_dt(user['created_at'])}\n"
         f"Последний вход: {fmt_dt(user['last_seen_at'])}\n\n"
         f"Статус: {status}{block_reason}\n"
         f"Подписка: {sub}\n"
-        f"Сегодня: <b>{used}</b> / {limit}\n"
+        f"Сегодня: <b>{used}</b>\n{wallet_summary(user)}\n"
         f"Всего решений: <b>{user['solves_total']}</b>"
     )
 
@@ -181,12 +159,12 @@ def stats_text(stats: dict, free_limit: int, mega_limit: int | None = None) -> s
     mega_limit_line = ""
     if mega_limit is not None:
         mega_limit_line = (
-            f"⚙️ Лимит Free: <b>{limit_value_text(free_limit)}</b> в день\n"
+            f"🎁 100 бесплатных запросов на аккаунт\n"
             f"⚙️ Лимит Mega: <b>{limit_value_text(mega_limit)}</b> в день\n"
         )
     else:
         mega_limit_line = (
-            f"⚙️ Лимит Free: <b>{limit_value_text(free_limit)}</b> в день\n"
+            f"🎁 100 бесплатных запросов на аккаунт\n"
         )
     return (
         "📊 <b>Статистика</b>\n\n"
@@ -197,7 +175,7 @@ def stats_text(stats: dict, free_limit: int, mega_limit: int | None = None) -> s
         f"⛔️ Заблокировано: <b>{stats['blocked']}</b>\n\n"
         f"🧠 Решено сегодня: <b>{stats['solves_today']}</b>\n"
         f"📚 Решено всего: <b>{stats['solves_total']}</b>\n\n"
-        f"⭐ Продаж Mega: <b>{stats.get('payments', 0)}</b>\n"
+        f"⭐ Всего оплат: <b>{stats.get('payments', 0)}</b>\n"
         f"🌟 Получено звёзд: <b>{stats.get('stars', 0)}</b>\n\n"
         f"{mega_limit_line}"
         f"🧩 Модель: <code>{settings.ai_model}</code>"
@@ -205,12 +183,4 @@ def stats_text(stats: dict, free_limit: int, mega_limit: int | None = None) -> s
 
 
 def limit_reached_text(used: int, limit: int) -> str:
-    return (
-        "🚫 <b>Дневной лимит исчерпан</b>\n\n"
-        f"Бесплатный тариф: <b>{used} / {limit}</b> заданий.\n"
-        "Лимит обновится в 00:00 по МСК.\n\n"
-        "💎 <b>Mega</b> снимает ограничение.\n"
-        f"Оформить за звёзды: 90 дней — <b>{settings.mega_stars_90}</b> ⭐, "
-        f"навсегда — <b>{settings.mega_stars_forever}</b> ⭐.\n"
-        "Открой «Подписка» в меню."
-    )
+    return f"💎 На сегодня использовано {used} из {limit} запросов Mega. Лимит обновится в полночь."

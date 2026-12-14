@@ -17,7 +17,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InputMediaPhoto, Mes
 from .. import ai, draw
 from ..config import settings
 from ..db import Database, has_mega
-from ..keyboards import back_menu, main_menu, sub_menu
+from ..keyboards import back_menu, main_menu, sub_menu, wallet_menu, profile_menu
 from ..texts import (
     help_text,
     limit_reached_text,
@@ -215,16 +215,36 @@ async def _handle_task(
                 await message.answer(f"⏱ Подожди ещё {int(left) + 1} сек.")
                 return
 
-        used = await db.usage_today(uid)
-        free_limit = await db.free_limit()
-        mega_limit = await db.mega_limit()
-        if not is_admin:
-            limit = mega_limit if has_mega(user) else free_limit
-            if limit > 0 and used >= limit:
+        account = await db.get_user(uid) or user
+        metered = not is_admin and not has_mega(account)
+        if metered:
+            if account.get("free_left", 100) <= 0 and account.get("balance", 0) <= 0:
                 await message.answer(
-                    limit_reached_text(used, limit), reply_markup=sub_menu()
+                    "🎁 <b>100 бесплатных запросов использованы</b>\n\n"
+                    "На балансе 0 ₽. Следующий ответ стоит 1 ₽. Выбери пакет и пришли задание ещё раз.",
+                    reply_markup=wallet_menu(),
                 )
                 return
+        elif not is_admin:
+            limit = await db.mega_limit()
+            used = await db.usage_today(uid)
+            if limit > 0 and used >= limit:
+                await message.answer(limit_reached_text(used, limit), reply_markup=sub_menu())
+                return
+
+        async def delivered(result_kind, duration):
+            _last_request[uid] = time.monotonic()
+            if metered:
+                if not await db.debit_request(uid, message.chat.id, message.message_id):
+                    return
+            await db.usage_inc(uid)
+            await db.inc_solves(uid)
+            await db.log_solve(uid, result_kind, settings.ai_model, True, None, duration)
+            if metered and account.get("free_left") == 1:
+                await message.answer(
+                    "🎁 Ты использовал все 100 бесплатных запросов. Следующие ответы стоят по 1 ₽. "
+                    "Проверить остаток или пополнить счёт можно в /balance."
+                )
 
         if note and len(note) > 4000:
             note = note[:4000]
@@ -301,12 +321,10 @@ async def _handle_task(
                     await message.answer(
                         "😔 Чертёж готов, но не удалось отправить картинку."
                     )
+                    await _delete(status)
+                    return
             await _delete(status)
-
-            _last_request[uid] = time.monotonic()
-            await db.usage_inc(uid)
-            await db.inc_solves(uid)
-            await db.log_solve(uid, "draw", settings.ai_model, True, None, duration_ms)
+            await delivered("draw", duration_ms)
             _remember(uid, "user", task_text)
             _remember(uid, "assistant", caption)
             log.info("drew user=%s ms=%s", uid, duration_ms)
@@ -347,6 +365,9 @@ async def _handle_task(
                     heading = mesh.describe(info) + "\n\n"
                     await status.edit_text(heading + "Ищу работу…")
                 full_work = await mesh.by_title(*work, shots=shots or [])
+                if full_work and "Подходят несколько вариантов." in full_work:
+                    await status.edit_text(full_work)
+                    return
                 if not full_work:
                     link = f'<a href="{html.escape(url(work[0]))}">Открыть поиск МЭШ</a>'
                     if not shots or not any(x["question"] for x in shots):
@@ -397,11 +418,11 @@ async def _handle_task(
             return
 
         duration_ms = int((time.monotonic() - started) * 1000)
-        _last_request[uid] = time.monotonic()
-        await db.usage_inc(uid)
-        await db.inc_solves(uid)
-        await db.log_solve(uid, kind, settings.ai_model, True, None, duration_ms)
-        log.info("solved user=%s kind=%s ms=%s", uid, kind, duration_ms)
+
+        async def send_result(diagram=None):
+            await _send_solution(message, status, answer, diagram)
+            await delivered(kind, duration_ms)
+            log.info("solved user=%s kind=%s ms=%s", uid, kind, duration_ms)
 
         if document:
             _last_media.pop(uid, None)
@@ -423,7 +444,7 @@ async def _handle_task(
                 log.warning("invalid inline diagram, retrying separately", exc_info=True)
                 need_figure = True
             else:
-                await _send_solution(message, status, answer, image)
+                await send_result(image)
                 return
 
         if not need_figure:
@@ -432,7 +453,7 @@ async def _handle_task(
                 answer, re.I,
             ))
         if not need_figure or full_work or document:
-            await _send_solution(message, status, answer)
+            await send_result()
             return
 
         try:
@@ -447,14 +468,14 @@ async def _handle_task(
             log.exception("figure error after solve (user=%s)", uid)
             fig = None
         if fig:
-            await _send_solution(message, status, answer, fig[0])
+            await send_result(fig[0])
             return
         if explicit_draw:
             answer += (
                 "\n\n<i>✏️ Чертёж не получился — попробуй попросить ещё раз.</i>"
             )
 
-        await _send_solution(message, status, answer)
+        await send_result()
 
 
 @router.message(Command("cdz"))
@@ -497,7 +518,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
     is_admin = bool(message.from_user and message.from_user.id in settings.admin_ids)
     name = (message.from_user.first_name if message.from_user else "") or "друг"
-    await message.answer(start_text(name) + "\n\n/cdz — поиск по названию и предмету\n/changelog — что нового", reply_markup=main_menu(is_admin))
+    await message.answer(start_text(name), reply_markup=main_menu(is_admin))
 
 
 @router.message(Command("changelog"))
@@ -519,9 +540,9 @@ async def _send_profile(target, db: Database, user: dict) -> None:
     used = await db.usage_today(int(user["id"]))
     text = profile_text(fresh, used, await db.free_limit())
     if isinstance(target, CallbackQuery):
-        await safe_edit(target, text, back_menu())
+        await safe_edit(target, text, profile_menu())
     else:
-        await target.answer(text, reply_markup=back_menu())
+        await target.answer(text, reply_markup=profile_menu())
 
 
 @router.message(Command("profile"))
@@ -533,7 +554,7 @@ async def cmd_profile(message: Message, db: Database, user: dict) -> None:
 async def cmd_sub(message: Message, db: Database, user: dict) -> None:
     await message.answer(
         sub_text(user, await db.free_limit(), await db.mega_limit()),
-        reply_markup=back_menu(),
+        reply_markup=sub_menu(),
     )
 
 

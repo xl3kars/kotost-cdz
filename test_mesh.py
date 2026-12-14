@@ -48,6 +48,7 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
         from bot.handlers import user
         raw = '[{"title":"Дроби. Задания повышенной сложности","grade":"6 класс","question":"1/2 + 1/4"}]'
         state, db, message = AsyncMock(), AsyncMock(), AsyncMock()
+        db.get_user.return_value = {"free_left": 100, "balance": 0}
         db.usage_today.return_value = 0
         db.free_limit.return_value = 10
         with patch.object(mesh.ai, "_call_model", AsyncMock(return_value=raw)), \

@@ -23,13 +23,16 @@ from .middlewares import AccessMiddleware, AlbumMiddleware
 from .net import system_proxy
 
 USER_COMMANDS = [
-    BotCommand(command="start", description="Запустить КотостьЦДЗ"),
-    BotCommand(command="cdz", description="Найти ЦДЗ по названию и предмету"),
-    BotCommand(command="changelog", description="Что нового в боте"),
-    BotCommand(command="help", description="Как отправить задание"),
-    BotCommand(command="profile", description="Мой профиль и лимиты"),
-    BotCommand(command="sub", description="Подписка Free / Mega"),
-    BotCommand(command="buy", description="Купить Mega за звёзды"),
+    BotCommand(command="start", description="🐾 Главное меню"),
+    BotCommand(command="cdz", description="📚 Найти ЦДЗ"),
+    BotCommand(command="changelog", description="✨ Что нового в боте"),
+    BotCommand(command="help", description="💡 Как отправить задание"),
+    BotCommand(command="profile", description="👤 Профиль и запросы"),
+    BotCommand(command="sub", description="💎 Подписка Mega"),
+    BotCommand(command="balance", description="💰 Баланс и пополнение"),
+    BotCommand(command="buy", description="⭐ Пополнить за звёзды"),
+    BotCommand(command="terms", description="📋 Условия оплаты"),
+    BotCommand(command="paysupport", description="🧾 Помощь с оплатой"),
 ]
 
 ADMIN_COMMANDS = USER_COMMANDS + [
@@ -48,13 +51,16 @@ async def setup_bot_profile(bot: Bot) -> None:
     try:
         await bot.set_my_description(
             description=(
-                "КотостьЦДЗ — ИИ-помощник с домашкой. Пришли фото, скриншот "
-                "или текст задания: бот распознает рукописный текст и решит "
-                "по шагам."
+                "🐾 КотостьЦДЗ  ·  Помощник с домашкой\n\n"
+                "📸 Пришли фото задания, скрин ЦДЗ, PDF или DOCX. Можно просто написать условие.\n"
+                "✏️ Покажу решение по шагам и объясню сложные места.\n"
+                "📐 Для геометрии подготовлю чертёж.\n\n"
+                "🎁 Первые 100 запросов бесплатны. Затем 1 ₽ за ответ с баланса бота. "
+                "Пополнение за Telegram Stars ⭐"
             )
         )
         await bot.set_my_short_description(
-            short_description="Решаю домашки по фото и тексту. Понимаю рукопись."
+            short_description="🐾 Домашка по шагам · Фото, ЦДЗ, PDF и DOCX. 🎁 100 запросов бесплатно, затем 1 ₽ за ответ."
         )
         await bot.set_my_commands(USER_COMMANDS)
         for admin_id in settings.admin_ids:
@@ -114,7 +120,7 @@ async def main() -> None:
     notices = ReleaseNotice()
     dp.message.middleware(notices)
     dp.callback_query.middleware(AccessMiddleware(db))
-    dp.include_routers(admin.router, payments.router, user.router)
+    dp.include_routers(payments.router, admin.router, user.router)
 
     @dp.errors()
     async def on_error(event: ErrorEvent) -> bool:

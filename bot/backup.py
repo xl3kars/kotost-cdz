@@ -39,13 +39,20 @@ async def restore(db_path: Path) -> bool:
             log.info("no database backup yet in %s", settings.hf_db_repo)
             return False
         except Exception:
-            log.exception("failed to restore database from HF")
-            return False
+            raise RuntimeError("Cannot restore wallet database safely")
 
     return await asyncio.to_thread(_download)
 
 
+_upload_lock = asyncio.Lock()
+
+
 async def upload(db: Database) -> bool:
+    async with _upload_lock:
+        return await _upload_snapshot(db)
+
+
+async def _upload_snapshot(db: Database) -> bool:
     """Отправляет снимок базы в датасет HF."""
     if not enabled():
         return False
@@ -84,5 +91,6 @@ async def backup_loop(db: Database, stop: asyncio.Event) -> None:
             pass
         if db.revision == last_revision:
             continue
+        revision = db.revision
         if await upload(db):
-            last_revision = db.revision
+            last_revision = revision
