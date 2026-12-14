@@ -795,103 +795,100 @@ def _font(size: int, *, bold: bool = False, mono: bool = False):
 
 
 _TAG_SPLIT_RE = re.compile(r"(<[^>]+>)")
-_TERM = r"(?:\([^()\n]{1,48}\)|[0-9A-Za-z²³⁴⁵⁶⁷⁸⁹]+)"
+_TERM = r"(?:\([^()\n]{1,60}\)|[0-9]+[.,][0-9]+|[0-9A-Za-z²³⁴⁵⁶⁷⁸⁹]{1,80})"
 _STACK = rf"{_TERM}⁄{_TERM}"
+_RATIO_PARTS = re.compile(rf"({_TERM})⁄({_TERM})")
 _WORD_RE = re.compile(rf"{_STACK}|\s+|(?:(?!{_STACK})\S)+")
 
 
 def stack_fractions(text: str) -> str:
+    """Canonical notation for the card renderer only. Leave URLs and HTML intact."""
+    parts = _LITERAL.split(_unbox_math(text))
+    for index in range(0, len(parts), 2):
+        parts[index] = _stack_segment(parts[index])
+    return "".join(parts)
+
+
+def _stack_segment(text: str) -> str:
     from .ai import VULGAR_FRACTIONS
-    if "://" in text:
-        parts = re.split(r"(<[^>]*://[^>]*>|\w+://[^\s<>]*)", text)
-        return "".join(part if "://" in part else stack_fractions(part) for part in parts)
     digits = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
     text = re.sub(
         r"([⁰¹²³⁴⁵⁶⁷⁸⁹]+|[0-9]+) *[/⁄∕] *([₀₁₂₃₄₅₆₇₈₉]+)",
         lambda m: " " * int(bool(m.start() and text[m.start()-1].isdecimal()))
         + m[1].translate(digits) + "⁄" + m[2].translate(digits), text,
     )
-    text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?= *[/⁄∕] *[0-9])", lambda m: (" " if m.start() and text[m.start()-1].isdecimal() else "") + m[0].translate(digits), text)
-    text = re.sub(r"(?<=[\dA-Za-z)]) *[⁄∕/] *(?=[(\dA-Za-z])", "⁄", text)
+    text = re.sub(r"(?<![\w⁰¹²³⁴⁵⁶⁷⁸⁹])[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?= *[/⁄∕] *[0-9])", lambda m: (" " if m.start() and text[m.start()-1].isdecimal() else "") + m[0].translate(digits), text)
+    text = re.sub(r"(?<=[\dA-Za-z²³⁴⁵⁶⁷⁸⁹)]) *[⁄∕/] *(?=[(\dA-Za-z])", "⁄", text)
     for ratio, symbol in VULGAR_FRACTIONS.items():
         text = re.sub(rf"(?<=\d){symbol}", " " + symbol, text)
         text = text.replace(symbol, ratio.replace("/", "⁄"))
     return text
 
 
-def _math_width(text: str) -> float:
-    # Approximate advances in em for proportional Telegram fonts.
-    return sum(.2 if ch == "\u2009" else .26 if ch in " .,:;!" else .35 if ch in "()[]il"
-               else .6 if ch in "+−=×÷─" else .56 for ch in text)
+# Telegram text uses a proportional font. Never position numerators using spaces.
+_NUMERIC_RATIO = re.compile(
+    r"(?<![\w/⁄∕])(?<!\d[.,])([0-9]{1,80})[ \t]*[/⁄∕][ \t]*([0-9]{1,80})(?![\w/⁄∕]|[.,]\d)"
+)
+_LITERAL = re.compile(r"(<pre\b[^>]*>.*?</pre>|<code\b[^>]*>.*?</code>|<[^>]+>|\w+://[^\s<>]+)", re.I | re.S)
+_SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_SUB = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
 
-def _math_pad(width: float) -> str:
-    # Figure spaces track the font's digit width and survive leading whitespace trimming.
-    digits = int(width / .56)
-    return "\u2007" * digits + "\u2009" * round((width - digits * .56) / .2)
+def _unbox_math(text: str) -> str:
+    def plain_math(match):
+        body = match[2]
+        if re.search(r"<code\b|\b(?:def|import|return|function|print|class|const|for|while)\b", body, re.I):
+            return match[0]
+        if re.search(r"[⁄∕÷×√±−²³¼½¾⅐-⅞]|\d|\w\s*[/+=-]\s*\w", body):
+            return body
+        return match[0]
+
+    return re.sub(r"<(pre|code)\b[^>]*>(.*?)</\1>", plain_math, text, flags=re.I | re.S)
 
 
 def telegram_fractions(answer: str) -> str:
-    """Stack fractions in ordinary Telegram text without a code panel."""
-    from .utils.messages import strip_html
+    """Single-line, copyable fractions for captions and text-only delivery."""
+    from .ai import VULGAR_FRACTIONS
 
-    def plain_math(match):
-        body = match[2]
-        if re.search(r"<code\b", body, re.I):
-            return match[0]
-        if re.search(r"[⁄∕÷×√±−²³¼½¾⅐-⅞]|\d|\w\s*[/+=-]\s*\w", body):
-            if not re.search(r"\b(?:def|import|return|function|print|class|const|for|while)\b", body):
-                return body
-        return match[0]
+    def inline(match):
+        top, bottom = match.groups()
+        glyph = VULGAR_FRACTIONS.get(f"{top}/{bottom}")
+        if glyph:
+            return glyph
+        return top.translate(_SUP) + "⁄" + bottom.translate(_SUB)
 
-    answer = re.sub(r"<(pre|code)\b[^>]*>(.*?)</\1>", plain_math, answer, flags=re.I | re.S)
-    result = []
-    in_code = False
-    for line in answer.split("\n"):
-        if in_code or re.search(r"<(?:pre|code)\b", line, re.I):
-            in_code = not bool(re.search(r"</(?:pre|code)>", line, re.I))
-            result.append(line)
-            continue
-        plain = stack_fractions(strip_html(line))
-        if not re.search(_STACK, plain) or "://" in plain:
-            result.append(line)
-            continue
-        prefix = re.match(r"^(.+?[:：])\s*", plain)
-        if prefix and "⁄" not in prefix[0]:
-            result.append(html.escape(prefix[1]))
-            plain = plain[prefix.end():]
-        rows = ["", "", ""]
+    parts = _LITERAL.split(_unbox_math(answer))
+    for index in range(0, len(parts), 2):
+        parts[index] = _NUMERIC_RATIO.sub(inline, parts[index])
+    return "".join(parts)
 
-        def flush():
-            block = "\n".join(row.rstrip() for row in rows if row.strip())
-            if block:
-                # Keep the first numerator indented when clients trim whitespace.
-                result.append(("\u2060" if block.startswith(("\u2007", "\u2009")) else "") + html.escape(block))
-            rows[:] = ["", "", ""]
 
-        for token in _WORD_RE.findall(plain):
-            fraction = re.fullmatch(_STACK, token)
-            if fraction:
-                top, bottom = token.split("⁄")
-                token = "─" * max(3, len(top) + 1, len(bottom) + 1)
-            if len(rows[1]) + len(token) > 30:
-                flush()
-            if token.isspace() and not rows[1]:
-                continue
-            if fraction:
-                center = _math_width(rows[1]) + _math_width(token) / 2
-                for index, value in ((0, top), (2, bottom)):
-                    gap = center - _math_width(value) / 2 - _math_width(rows[index])
-                    rows[index] += _math_pad(max(0, gap)) + value
-            rows[1] += token
-        flush()
-    return "\n".join(result)
+def _fraction_parts(token):
+    # The fraction bar already groups the numerator and denominator.
+    parts = _RATIO_PARTS.fullmatch(token).groups()
+    return tuple(telegram_fractions(part[1:-1].strip()) if part.startswith("(") else part
+                 for part in parts)
 
 
 def _width(token, font):
     if re.fullmatch(_STACK, token):
-        return max(font.getlength(part) for part in token.split("⁄")) + font.size * .5
+        return max(font.getlength(part) for part in _fraction_parts(token)) + font.size * .62
     return font.getlength(token)
+
+
+def _draw_fraction(painter, token, x, axis, width, font, color):
+    """Align the visible ink on both sides of the same horizontal axis."""
+    top, bottom = _fraction_parts(token)
+    mid = x + width / 2
+    gap = round(font.size * .19)
+    for part, above in ((top, True), (bottom, False)):
+        left, upper, right, lower = font.getbbox(part)
+        xpos = round(mid - (left + right) / 2)
+        ypos = axis - gap - lower if above else axis + gap - upper
+        painter.text((xpos, ypos), part, font=font, fill=color)
+    inset = round(font.size * .12)
+    painter.line((round(x + inset), axis, round(x + width - inset), axis),
+                 fill=color, width=max(2, round(font.size / 16)))
 
 
 _EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF]")
@@ -944,11 +941,12 @@ def _layout_card(
     current_w = 0.0
     answer_line = False
 
-    def font_of(bold: bool, mono: bool):
-        key = (font_size, bold, mono)
+    def font_of(bold: bool, mono: bool, fraction=False):
+        size = round(font_size * 1.12) if fraction else font_size
+        key = (size, bold, mono)
         font = fonts.get(key)
         if font is None:
-            font = fonts[key] = _font(font_size, bold=bold, mono=mono)
+            font = fonts[key] = _font(size, bold=bold, mono=mono)
         return font
 
     def flush() -> None:
@@ -976,13 +974,30 @@ def _layout_card(
                         current.append((token, font, "#1f2937"))
                         current_w += space_w
                 continue
-            font = font_of(bold or answer_line, mono)
+            font = font_of(bold or answer_line, mono, bool(re.fullmatch(_STACK, token)))
             color = "#1f7a3f" if answer_line else ("#1f4fd8" if mono else "#1f2937")
             word_w = _width(token, font)
             if word_w > max_width:
                 raise ValueError("Слишком длинная формула")
-            if current and current_w + word_w > max_width:
+            # A period or a closing parenthesis must stay with its fraction.
+            hanging = token in {".", ",", ":", "!", "?", ")", ";"} and word_w <= pad / 2
+            if current and current_w + word_w > max_width and not hanging:
+                # Carry a trailing sign or the whole part of a mixed number forward.
+                last = len(current) - 1
+                while last > 0 and current[last][0].isspace():
+                    last -= 1
+                lead = current[last][0]
+                carry = []
+                if last > 0 and (lead in {"=", "+", "−", "-", "×", "÷", "("}
+                                 or (lead.isdecimal() and re.fullmatch(_STACK, token))):
+                    extra = sum(_width(t, f) for t, f, _ in current[last:])
+                    if extra + word_w <= max_width:
+                        carry = current[last:]
+                        current = current[:last]
                 flush()
+                if carry:
+                    current = carry
+                    current_w = extra
             current.append((token, font, color))
             current_w += word_w
         flush()
@@ -992,8 +1007,14 @@ def _layout_card(
     for tokens in wrapped:
         if tokens:
             lines.append((y, tokens))
-        y += 3 * font_size if any(re.fullmatch(_STACK, t) for t, _, _ in tokens) else line_height
+        y += _row_height(tokens, font_size, line_height)
     return lines, y
+
+
+def _row_height(tokens, font_size, line_height):
+    if any(re.fullmatch(_STACK, t) for t, _, _ in tokens):
+        return round(3.35 * font_size)
+    return line_height
 
 
 def _parse_title(text_html: str, title: str | None) -> str:
@@ -1012,12 +1033,42 @@ def render_solution_card(
     title: str | None = None,
 ) -> bytes:
     """Собирает решение и чертёж в одну аккуратную карточку-картинку."""
-    from PIL import Image, ImageDraw
+    return render_solution_pages(text_html, diagram, title, paginate=False)[0]
+
+
+def _page_rows(lines, font_size, line_height, limit):
+    """Split only between complete rows, preferring paragraph boundaries."""
+    start = 0
+    pages = []
+    while start < len(lines):
+        origin = lines[start][0]
+        end = start
+        paragraph = start
+        while end < len(lines):
+            y, tokens = lines[end]
+            if y + _row_height(tokens, font_size, line_height) - origin > limit:
+                break
+            if end > start and y - origin > limit * .55:
+                prior, row = lines[end - 1]
+                if y > prior + _row_height(row, font_size, line_height):
+                    paragraph = end
+            end += 1
+        if end < len(lines) and paragraph > start:
+            end = paragraph
+        end = max(start + 1, end)
+        pages.append([(y - origin, tokens) for y, tokens in lines[start:end]])
+        start = end
+    return pages
+
+
+def render_solution_pages(text_html: str, diagram: bytes | None = None,
+                          title: str | None = None, *, paginate=True) -> list[bytes]:
+    """Keep long fraction solutions legible at Telegram photo resolution."""
+    from PIL import Image
 
     text_html = stack_fractions(text_html)
     width = 1200
     pad = 58
-    title_font_size = 34
     title_height = 92
 
     diagram_img = None
@@ -1036,22 +1087,37 @@ def render_solution_card(
                 Image.LANCZOS,
             )
 
-    chosen = None
     fonts: dict = {}
+    split = paginate and diagram_img is None and "⁄" in text_html
     for font_size, line_height in ((44, 66), (34, 50), (27, 36), (23, 31), (20, 27), (18, 24)):
-        lines, text_height = _layout_card(
-            text_html, width, pad, font_size, line_height, fonts
-        )
+        try:
+            lines, text_height = _layout_card(text_html, width, pad, font_size, line_height, fonts)
+        except ValueError:
+            if font_size == 18:
+                raise
+            continue
+        pages = _page_rows(lines, font_size, line_height, 1700) if split and lines else [lines]
+        if len(pages) > 10:
+            continue
         diagram_h = (diagram_img.height + 22) if diagram_img is not None else 0
-        total = pad + title_height + text_height + diagram_h + 68
-        chosen = (font_size, line_height, lines, text_height, total)
-        if total <= 8800:
-            break
+        if len(pages) == 1 and pad + title_height + text_height + diagram_h + 68 > 8800:
+            continue
+        header = _parse_title(text_html, title)
+        return [
+            _paint_page(rows, font_size, line_height, width, pad, title_height, diagram_img,
+                        header if len(pages) == 1 else f"{header}  ·  {i} из {len(pages)}")
+            for i, rows in enumerate(pages, 1)
+        ]
+    raise ValueError("Решение слишком длинное для карточек")
 
-    assert chosen is not None
-    font_size, line_height, lines, text_height, total_height = chosen
-    if total_height > 9600:
-        raise ValueError("решение слишком длинное для карточки-изображения")
+
+def _paint_page(lines, font_size, line_height, width, pad, title_height, diagram_img, header):
+    from PIL import Image, ImageDraw
+
+    title_font_size = 34
+    text_height = lines[-1][0] + _row_height(lines[-1][1], font_size, line_height) if lines else 0
+    diagram_h = diagram_img.height + 22 if diagram_img is not None else 0
+    total_height = pad + title_height + text_height + diagram_h + 68
     height = max(340, total_height)
     canvas = Image.new("RGB", (width, height), "#eef2f8")
     draw = ImageDraw.Draw(canvas)
@@ -1069,7 +1135,9 @@ def render_solution_card(
         width=2,
     )
 
-    header = _parse_title(text_html, title)
+    # Watermarks stay behind the digits and bars, never across their ink.
+    fractions = any("⁄" in token for _, row in lines for token, _, _ in row)
+    _tile_marks(canvas, opacity=16 if fractions else 32)
     draw.text((pad, 48), header, font=_font(title_font_size, bold=True), fill="#111827")
     draw.line((pad, 48 + title_height - 18, width - pad, 48 + title_height - 18), fill="#e5e7eb", width=2)
 
@@ -1077,15 +1145,16 @@ def render_solution_card(
     for y, tokens in lines:
         x = pad
         stacked = any(re.fullmatch(_STACK, t) for t, _, _ in tokens)
-        cy = y0 + y + (1.5 * font_size if stacked else line_height / 2)
+        cy = y0 + y + _row_height(tokens, font_size, line_height) // 2
         for text, font, color in tokens:
             w = _width(text, font)
             if re.fullmatch(_STACK, text):
-                top, bottom = text.split("⁄")
-                mid = x + w / 2
-                draw.text((mid, cy - font_size * .62), top, anchor="mm", font=font, fill=color)
-                draw.line((x + 4, cy, x + w - 4, cy), fill=color, width=max(2, font_size // 15))
-                draw.text((mid, cy + font_size * .55), bottom, anchor="mm", font=font, fill=color)
+                _draw_fraction(draw, text, x, cy, w, font, color)
+            elif stacked and (text.isdecimal() or text in {"+", "−", "-", "=", "×", "÷", "·", "≈", "≠"}):
+                sign = "−" if text == "-" else text
+                left, top, right, bottom = font.getbbox(sign)
+                draw.text((round(x + (w - left - right) / 2), round(cy - (top + bottom) / 2)),
+                          sign, font=font, fill=color)
             else:
                 draw.text((x, cy), text, anchor="lm", font=font, fill=color)
             x += w
@@ -1099,6 +1168,5 @@ def render_solution_card(
     draw.text((width - pad - wm_w, height - 56), WATERMARK, font=wm_font, fill="#94a3b8")
 
     out = io.BytesIO()
-    _tile_marks(canvas)
     canvas.save(out, format="PNG", compress_level=2)
     return out.getvalue()

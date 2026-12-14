@@ -12,7 +12,7 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InputMediaPhoto, Message
 
 from .. import ai, draw
 from ..config import settings
@@ -127,15 +127,15 @@ async def _send_solution(message: Message, status: Message, answer: str,
                          diagram: bytes | None = None) -> None:
     written = draw.telegram_fractions(answer)
     try:
-        card = await asyncio.to_thread(
-            draw.render_solution_card, answer, diagram, "Решение задания"
+        pages = await asyncio.to_thread(
+            draw.render_solution_pages, answer, diagram, "Решение задания"
         )
     except Exception:
         log.exception("failed to render solution")
-        card = diagram
+        pages = [diagram] if diagram else []
 
-    if card:
-        # Keep HTML tags and multi-line fractions intact at the caption boundary.
+    if pages:
+        # Keep HTML tags and formulas intact at the caption boundary.
         fits = len(strip_html(written).encode("utf-16-le")) <= 2048
         caption = written
         if not fits:
@@ -146,17 +146,26 @@ async def _send_solution(message: Message, status: Message, answer: str,
                 summary = "Решение задания"
             caption = summary + "\n\n<i>Полный текст ниже</i>"
         try:
-            await message.answer_photo(
-                BufferedInputFile(card, filename="solution.png"),
-                caption=caption, parse_mode="HTML",
-            )
+            if len(pages) == 1:
+                await message.answer_photo(
+                    BufferedInputFile(pages[0], filename="solution.png"),
+                    caption=caption, parse_mode="HTML",
+                )
+            else:
+                media = [
+                    InputMediaPhoto(media=BufferedInputFile(page, filename=f"solution-{i}.png"),
+                                    caption=caption if i == 1 else None, parse_mode="HTML")
+                    for i, page in enumerate(pages, 1)
+                ]
+                await message.answer_media_group(media=media)
         except TelegramBadRequest:
             # Oversized images can still be delivered as original PNGs.
             try:
-                await message.answer_document(
-                    BufferedInputFile(card, filename="solution.png"),
-                    caption=strip_html(caption), parse_mode=None,
-                )
+                for i, page in enumerate(pages, 1):
+                    await message.answer_document(
+                        BufferedInputFile(page, filename=f"solution-{i}.png"),
+                        caption=strip_html(caption) if i == 1 else None, parse_mode=None,
+                    )
             except Exception:
                 log.exception("failed to send solution file")
                 await _send_text_answer(message, status, written)

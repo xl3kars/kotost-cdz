@@ -13,7 +13,7 @@ class ResponseSpeedTests(unittest.IsolatedAsyncioTestCase):
         message.answer_photo.side_effect = lambda *a, **k: events.append("card")
         with patch.object(user.ai, "_call_model", AsyncMock(return_value="SOLUTION\n" + answer)) as model, \
              patch.object(user.ai, "figure", AsyncMock(side_effect=lambda *a, **k: events.append("figure"))), \
-             patch.object(user.draw, "render_solution_card", return_value=b"png"):
+             patch.object(user.draw, "render_solution_pages", return_value=[b"png"]):
             await user._handle_task(message, AsyncMock(), db, {"id": uid}, images=[b"img"],
                                     state=AsyncMock(), kind="photo")
             model.assert_awaited_once()
@@ -24,7 +24,8 @@ class ResponseSpeedTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_photo_single_request(self):
         self.assertEqual(await self.run_photo(765321, "Ответ: 1/2"), ["card"])
-        self.assertIn("───", self.caption)
+        self.assertIn("½", self.caption)
+        self.assertNotIn("─", self.caption)
 
     async def test_geometry_fallback(self):
         self.assertEqual(await self.run_photo(765322, "Высота треугольника равна 4 см."),
@@ -41,7 +42,7 @@ class ResponseSpeedTests(unittest.IsolatedAsyncioTestCase):
     async def test_long_solution(self):
         msg, status = AsyncMock(), AsyncMock()
         text = "Шаг вычисления. " * 100 + "\nОтвет: 42"
-        with patch.object(user.draw, "render_solution_card", return_value=b"png"):
+        with patch.object(user.draw, "render_solution_pages", return_value=[b"png"]):
             await user._send_solution(msg, status, text)
         self.assertIn("42", msg.answer_photo.await_args.kwargs["caption"])
         msg.answer.assert_awaited_once_with(text)
