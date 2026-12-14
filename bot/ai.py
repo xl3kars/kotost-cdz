@@ -9,12 +9,15 @@ import re
 import httpx
 
 from .config import settings
+from .draw import DIAGRAM_HINT_RE, DRAW_RE, DRAW_START_RE, FOLLOWUP_RE
 from .net import system_proxy
 
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """Ты — КотостьЦДЗ, ИИ-помощник, который решает школьные и студенческие задания по фотографиям и тексту.
 
+Для геометрии объясни, какие точки отметить и какие линии провести на чертеже, используй одинаковые буквы во всех шагах.
+Перед отправкой независимо пересчитай результат, проверь ограничения, единицы и подстановку в исходное условие. Дроби сокращай, округляй только по условию.
 Правила:
 1. Сначала определи, что за задание: предмет, тема и что именно нужно сделать (решить, перевести, ответить на вопросы, заполнить таблицу и т.д.).
 2. Если на изображении есть рукописный текст — внимательно распознай его, учитывая особенности почерка. При неоднозначности выбирай наиболее вероятное прочтение и, если это важно, коротко укажи сомнение.
@@ -28,35 +31,84 @@ SYSTEM_PROMPT = """Ты — КотостьЦДЗ, ИИ-помощник, кот�
 9. Степени пиши через ^, индексы через _ — бот сам превратит их в красивые символы: x^2 → x², m^10 → m¹⁰, a^{n+1} → aⁿ⁺¹, H_2O → H₂O, 10^-3 → 10⁻³. Внутри <code> это тоже работает.
 10. Корни: √ для квадратного, ∛ для кубического, ∜ для четвёртой степени; например <code>√x</code>, <code>∛8 = 2</code>, <code>√(a+b)</code>. Символы ±, ×, ÷, ≤, ≥, ≠, ∞, π, °, ∫, Σ, → пиши обычными Unicode-символами, без LaTeX.
 11. Ответ оформляй отдельной строкой и обязательно ставь галочку: ✅ <b>Ответ:</b> <code>m^10</code>.
-12. Дроби пиши красиво: 1/2 → ½, 2/3 → ⅔, 3/4 → ¾; если готового символа нет — используй дробную черту ⁄ (например, 5⁄8, (a+b)⁄(c+d)). Не пиши дроби «в столбик» и не используй обратную косую черту.
+12. Дроби записывай через ⁄ без пробелов, например 1⁄2, x⁄3, (a+b)⁄(c+d). Бот сам нарисует горизонтальную черту.
 13. Если пользователь ссылается на прошлое задание («переделай», «реши другим способом», «нарисуй чертёж», «объясни подробнее», «а если...»), используй историю диалога и не проси прислать задание заново.
 14. Вступление — одно-два предложения, дальше полное решение. Не отказывайся решать.
 15. Если заданий несколько — разбери каждое по порядку и подпиши номера.
 """
 
-FIGURE_SYSTEM = """Ты — помощник по геометрии, алгебре и черчению. Тебе дают задание или просьбу нарисовать чертёж, схему или график. Верни ТОЛЬКО JSON-объект, без markdown и без пояснений вне JSON.
+COMPACT_NOTE = """
+ДОПОЛНИТЕЛЬНО: к ответу будет приложен чертёж, и решение должно целиком
+поместиться в подпись к фотографии (до 900 символов). Пиши максимально
+компактно: только ключевые шаги, формулы и ответ. Без повтора условия,
+без длинных вступлений и лишних пояснений. Ответ всё равно оформи по правилам.
+"""
 
-Если нужен геометрический чертёж или схема, верни:
+FIGURE_SYSTEM = """Ты — помощник по геометрии, алгебре и черчению. Тебе дают задание или просьбу нарисовать чертёж, схему, график или картинку. Верни ТОЛЬКО JSON-объект, без markdown и без пояснений вне JSON.
+
+Если нужен точный геометрический чертёж, верни:
 {
   "type": "diagram",
+  "theme": "light",
   "title": "короткий заголовок по-русски",
+  "title_align": "center",
   "caption": "1–2 предложения пояснения к чертежу по-русски",
-  "points": [{"name": "A", "x": 0, "y": 0}, {"name": "B", "x": 4, "y": 0}, {"name": "C", "x": 1, "y": 3}],
-  "segments": [["A", "B"], ["B", "C"], ["C", "A"]],
-  "circles": [{"center": "O", "r": 2}],
-  "angles": [{"vertex": "A", "ray1": "B", "ray2": "C", "label": "60°"}],
-  "labels": [{"x": 2, "y": -0.4, "text": "4 см"}]
+  "grid": false,
+  "points": [
+    {"name":"A","x":0,"y":0}, {"name":"B","x":3,"y":4},
+    {"name":"C","x":6,"y":0}, {"name":"H","x":3,"y":0}
+  ],
+  "polygons": [{"points":["A","B","C"],"fill":"#cfe5ff","edge":"#21487a"}],
+  "segments": [{"from":"B","to":"H","style":"dashed","color":"#14804a","width":2.5}],
+  "angles": [{"vertex":"H","ray1":"C","ray2":"B","right":true}],
+  "labels": [
+    {"x":1.05,"y":2.25,"text":"5 см","fontsize":17},
+    {"x":4.95,"y":2.25,"text":"5 см","fontsize":17},
+    {"x":1.5,"y":-0.31,"text":"3 см","fontsize":16},
+    {"x":4.5,"y":-0.31,"text":"3 см","fontsize":16},
+    {"x":3.67,"y":1.45,"text":"4 см","color":"#14804a","bold":true,"fontsize":18}
+  ]
 }
 
 Правила:
-- Координаты — условные числа; пропорции должны быть правдоподобными.
-- Все имена в segments, circles, angles и labels должны быть в points.
-- Для прямого угла добавь "right": true.
-- Заголовок и подписи — кратко, по-русски.
+- Выше только пример для высоты равнобедренного треугольника. Используй данные конкретной задачи. Для окружности добавь "circles": [{"center":"O","r":2}], для угла укажи label с градусами.
+- На чертеже к решению сохрани обозначения из решения, подпиши известные размеры у соответствующих сторон и углов. Покажи необходимые дополнительные построения пунктиром, обозначь новые точки. Найденное значение с единицами размести рядом с искомым элементом через labels, цвет #14804a, bold true, fontsize 18. Не перекрывай линии и буквы. Не добавляй неподтверждённые размеры.
+- Координаты — условные числа (в клетках/единицах), пропорции должны быть точными.
+- Для задачи на клетчатой бумаге ставь "grid": true, "theme": "dark", шаг клетки 1. Для обычного чертежа — "theme": "light", "grid": false.
+- Все имена в segments, circles, angles, polygons и labels должны быть в points.
+- Для прямого угла добавь "right": true; для пунктира — "style": "dashed".
+- Если на входе есть фото задания — обязательно используй его, чтобы точно воспроизвести фигуру, углы и подписи. Не придумывай другую фигуру.
+- Для задачи «разрежьте фигуру на две равные части» нарисуй контур фигуры через polygons и добавь пунктирные segments — линии разреза.
+- Для пересечения прямых: проведи прямые, отметь точку пересечения O, нарисуй дуги всех углов и подпиши градусы.
+- Для графика функции: используй segments/polygons/labels, оси можно нарисовать segments с "arrow": true.
+- Заголовок и подписи — кратко, по-русски. Не пиши длинный текст внутри схемы.
 - Если просят нарисовать не чертёж, а картинку (кота, пейзаж, персонажа), верни:
   {"type": "image", "prompt": "подробное описание на английском для генератора изображений", "caption": "короткая подпись по-русски"}
-- Не пытайся рисовать длинный текст внутри схемы.
+- Если рисунок не нужен, верни: {"type": "none"}
+- Никогда не возвращай SVG, LaTeX или markdown — только JSON.
 """
+
+
+def wants_draw(text: str) -> bool:
+    """Явная просьба нарисовать что-либо."""
+    return bool(text and DRAW_RE.search(text))
+
+
+def draw_at_start(text: str) -> bool:
+    return bool(text and DRAW_START_RE.match(text))
+
+
+def needs_figure(text: str) -> bool:
+    """Задаче нужен чертёж/схема/график (даже без слова «нарисуй»)."""
+    return bool(text and (DIAGRAM_HINT_RE.search(text) or DRAW_RE.search(text)))
+
+
+def is_followup(text: str) -> bool:
+    return bool(text and FOLLOWUP_RE.search(text))
+
+
+def is_diagram_task(text: str) -> bool:
+    return bool(text and DIAGRAM_HINT_RE.search(text))
 
 
 def _short_caption(text: str, limit: int = 900) -> str:
@@ -86,8 +138,33 @@ def _normalize_history(history: list[dict] | None) -> list[dict]:
     return turns
 
 
-def _user_prompt(has_images: bool, note: str | None) -> str:
+def _user_prompt(has_images: bool, note: str | None, mode: str = "solve") -> str:
     note = (note or "").strip()
+    if mode in ("mesh", "document"):
+        return note
+    if mode == "figure":
+        text = "Построй чертёж/схему/рисунок по запросу."
+        if has_images:
+            text += (
+                " На фото — исходное задание. Используй его, чтобы точно "
+                "воспроизвести фигуру, углы, клетки и подписи."
+            )
+        if note:
+            text += f"\n\nЗапрос: {note}"
+        return text
+    if mode == "followup":
+        text = (
+            "Это продолжение диалога. Выполни новую просьбу ученика, опираясь "
+            "на историю. Не проси прислать задание заново."
+        )
+        if has_images:
+            text += (
+                " На фото — исходное задание: используй его как контекст, "
+                "но не решай заново без необходимости."
+            )
+        if note:
+            text += f"\n\nНовая просьба: {note}"
+        return text
     if has_images:
         text = (
             "Реши задание на изображении. Если изображений несколько — это части "
@@ -134,7 +211,7 @@ SUB_MAP = {
 ROOT_INDEXED_RE = re.compile(r"\\sqrt\[([0-9]+)\]\{([^{}]+)\}")
 ROOT_SIMPLE_RE = re.compile(r"\\sqrt\{([^{}]+)\}")
 SQRT_FUNC_RE = re.compile(r"\bsqrt\s*\(([^()]*)\)")
-FRAC_RE = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
+FRAC_RE = re.compile(r"\\[dt]?frac\s*\{([^{}]+)\}\{([^{}]+)\}")
 SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 LATEX_SYMBOLS = {
@@ -216,8 +293,8 @@ VULGAR_FRACTIONS = {
     "1/6": "⅙", "5/6": "⅚", "1/7": "⅐", "1/8": "⅛", "3/8": "⅜",
     "5/8": "⅝", "7/8": "⅞", "1/9": "⅑", "1/10": "⅒",
 }
-MIXED_FRAC_RE = re.compile(r"(?<![\d/])(\d+)\s+(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])")
-SIMPLE_FRAC_RE = re.compile(r"(?<![\w/])(\d{1,2})\s*/\s*(\d{1,2})(?![\w/])")
+MIXED_FRAC_RE = re.compile(r"(?<![\d/])(\d+)[ \t]+(\d{1,80})[ \t]*[/⁄][ \t]*(\d{1,80})(?![\d/])")
+SIMPLE_FRAC_RE = re.compile(r"(?<!\d[.,])(?<![\w/⁄])(\d{1,80})[ \t]*[/⁄][ \t]*(\d{1,80})(?![\w/⁄]|[.,]\d)")
 PAREN_FRAC_RE = re.compile(r"\(([^()\n]+)\)\s*/\s*\(([^()\n]+)\)")
 
 
@@ -226,6 +303,8 @@ def _frac_repl(match: re.Match[str]) -> str:
     vulgar = VULGAR_FRACTIONS.get(f"{numerator}/{denominator}")
     if vulgar:
         return vulgar
+    if numerator.isdecimal() and denominator.isdecimal():
+        return f"{numerator}⁄{denominator}"
     return f"({numerator})⁄({denominator})"
 
 
@@ -350,6 +429,7 @@ async def _openai_compatible(
     *,
     system_prompt: str = SYSTEM_PROMPT,
     history: list[dict] | None = None,
+    mode: str = "solve",
 ) -> str:
     url = f"{settings.ai_base_url}/chat/completions"
     headers = {
@@ -360,7 +440,7 @@ async def _openai_compatible(
         headers["HTTP-Referer"] = "https://t.me/"
         headers["X-Title"] = "KotostCDZ"
 
-    content: list[dict] = [{"type": "text", "text": _user_prompt(bool(images), note)}]
+    content: list[dict] = [{"type": "text", "text": _user_prompt(bool(images), note, mode)}]
     for image in images:
         content.append(
             {
@@ -395,11 +475,12 @@ async def _gemini(
     *,
     system_prompt: str = SYSTEM_PROMPT,
     history: list[dict] | None = None,
+    mode: str = "solve",
 ) -> str:
     url = f"{settings.ai_base_url}/models/{model}:generateContent"
     headers = {"x-goog-api-key": settings.ai_api_key, "Content-Type": "application/json"}
 
-    parts: list[dict] = [{"text": _user_prompt(bool(images), note)}]
+    parts: list[dict] = [{"text": _user_prompt(bool(images), note, mode)}]
     for image in images:
         parts.append(
             {
@@ -456,6 +537,7 @@ async def _call_model(
     *,
     system_prompt: str = SYSTEM_PROMPT,
     history: list[dict] | None = None,
+    mode: str = "solve",
 ) -> str:
     proxy = system_proxy()
     kwargs: dict = {"timeout": httpx.Timeout(settings.ai_timeout_sec, connect=15.0)}
@@ -464,28 +546,69 @@ async def _call_model(
     async with httpx.AsyncClient(**kwargs) as client:
         if settings.ai_provider == "gemini":
             return await _gemini(
-                client, model, images, note, system_prompt=system_prompt, history=history
+                client,
+                model,
+                images,
+                note,
+                system_prompt=system_prompt,
+                history=history,
+                mode=mode,
             )
         return await _openai_compatible(
-            client, model, images, note, system_prompt=system_prompt, history=history
+            client,
+            model,
+            images,
+            note,
+            system_prompt=system_prompt,
+            history=history,
+            mode=mode,
         )
 
 
 async def solve(
-    images: list[bytes], note: str | None, history: list[dict] | None = None
+    images: list[bytes],
+    note: str | None,
+    history: list[dict] | None = None,
+    *,
+    compact: bool = False,
+    document: bool = False,
 ) -> str:
     """Возвращает готовый HTML-ответ для Telegram. Бросает AIError.
 
     При лимите/недоступности модели автоматически пробует резервные.
+    `compact` просит модель уложить решение в подпись к фото с чертежом.
     """
+    if not images and not is_followup(note or ""):
+        from .arithmetic import calculate
+        expression = note or ""
+        for ratio, glyph in VULGAR_FRACTIONS.items():
+            expression = re.sub(rf"(\d)?{glyph}", lambda m: f"({m[1]}+{ratio})" if m[1] else f"({ratio})", expression)
+        exact = calculate(expression)
+        if exact:
+            return _clean_html(exact)
+
     if not settings.ai_api_key:
         raise AIError("AI_API_KEY не задан в .env")
 
+    system_prompt = SYSTEM_PROMPT
+    if compact:
+        system_prompt += "\n" + COMPACT_NOTE
+
     errors: list[str] = []
     key_invalid = False
+    mode = "followup" if history and is_followup(note or "") else "solve"
+    if document:
+        mode = "document"
     for model in settings.ai_models:
         try:
-            raw = await _call_model(model, images, note or "", history=history)
+            raw = await _call_model(
+                model,
+                images,
+                note or "",
+                system_prompt=system_prompt,
+                history=history,
+                mode=mode,
+            )
         except AIError as exc:
             errors.append(f"{model}: {exc}")
             text = str(exc)
@@ -516,43 +639,124 @@ async def solve(
     raise AIError(" | ".join(errors[-4:]) or "Не удалось получить ответ от ИИ")
 
 
-async def figure(task: str, history: list[dict] | None = None) -> tuple[bytes, str]:
-    """Генерирует чертёж/схему/картинку. Возвращает (PNG-байты, подпись)."""
+async def figure(
+    task: str,
+    history: list[dict] | None = None,
+    images: list[bytes] | None = None,
+    *,
+    explicit: bool = False,
+    solution: str = "",
+) -> tuple[bytes, str] | None:
+    """Генерирует чертёж/схему/картинку. Возвращает (PNG-байты, подпись).
+
+    Для геометрии используется точный matplotlib-рендер, для обычных картинок —
+    бесплатный генератор. Если рисунок не нужен, возвращает None.
+    """
     from . import draw
 
     prompt = (task or "").strip() or "Нарисуй чертёж к предыдущему заданию."
-    raw = ""
     errors: list[str] = []
+    spec: dict | None = None
+    repair = (
+        "\n\nВАЖНО: верни только валидный JSON по схеме, без markdown, "
+        "без пояснений и без текста вокруг."
+    )
+
+    if solution:
+        prompt += "\nПострой точный чертёж по следующему решению. Верни схему, не image.\n" + solution
     for model in settings.ai_models:
-        try:
-            raw = await _call_model(
-                model, [], prompt, system_prompt=FIGURE_SYSTEM, history=history
-            )
+        for attempt in (prompt, prompt + repair):
+            try:
+                raw = await _call_model(
+                    model,
+                    images or [],
+                    attempt,
+                    system_prompt=FIGURE_SYSTEM,
+                    history=history,
+                    mode="figure",
+                )
+            except (AIError, httpx.TimeoutException, httpx.HTTPError) as exc:
+                errors.append(f"{model}: {exc}")
+                log.warning("figure spec failed on %s: %s", model, exc)
+                break
+            spec = draw.extract_json(raw) if raw else None
+            if spec:
+                break
+        if spec:
             break
-        except (AIError, httpx.TimeoutException, httpx.HTTPError) as exc:
-            errors.append(f"{model}: {exc}")
-            log.warning("figure spec failed on %s: %s", model, exc)
-            continue
 
-    spec = draw.extract_json(raw) if raw else None
-    caption = "🖼 Готово!"
-    if spec:
-        caption = _short_caption(str(spec.get("caption") or spec.get("title") or caption))
-        kind = str(spec.get("type") or "").lower()
-        image_prompt = str(spec.get("prompt") or "").strip()
-        if kind == "image" or (image_prompt and not spec.get("points")):
-            image = await draw.generate_image(image_prompt or prompt)
-            return image, caption
+    if not spec:
+        if solution or (explicit and is_diagram_task(prompt)):
+            raise AIError(
+                "Не удалось построить чертёж: модель не вернула описание фигуры. "
+                "Опиши фигуру точнее или пришли фото задания."
+            )
+        if explicit:
+            try:
+                image = await draw.generate_image(prompt)
+            except Exception as exc:
+                details = " | ".join(errors[-2:])
+                raise AIError(f"Не удалось нарисовать: {exc}. {details}".strip())
+            return image, "🖼 Готово!"
+        return None
+
+    caption = _short_caption(str(spec.get("caption") or spec.get("title") or "🖼 Готово!"))
+    kind = str(spec.get("type") or "").lower()
+    if kind == "none":
+        if explicit:
+            raise AIError(
+                "Не понял, что именно нарисовать. Опиши рисунок подробнее."
+            )
+        return None
+
+    image_prompt = str(spec.get("prompt") or "").strip()
+    has_geometry = any(
+        spec.get(key)
+        for key in ("points", "segments", "polygons", "circles", "labels", "angles")
+    )
+
+    if solution and (kind == "image" or not has_geometry):
+        return None
+    if kind == "image" or (image_prompt and not has_geometry):
+        if is_diagram_task(prompt) and not kind == "image":
+            if explicit:
+                raise AIError(
+                    "Не удалось построить точный чертёж. Опиши фигуру по точкам "
+                    "или пришли фото задания."
+                )
+            return None
         try:
-            image = await asyncio.to_thread(draw.render_diagram, spec)
-            return image, caption
+            image = await draw.generate_image(image_prompt or prompt)
         except Exception as exc:
-            log.warning("diagram render failed: %s", exc)
+            details = " | ".join(errors[-2:])
+            raise AIError(f"Не удалось нарисовать: {exc}. {details}".strip())
+        return image, caption
 
-    # Запасной путь: генерируем картинку по описанию задания.
+    if not has_geometry:
+        if explicit and not is_diagram_task(prompt):
+            try:
+                image = await draw.generate_image(prompt)
+            except Exception as exc:
+                details = " | ".join(errors[-2:])
+                raise AIError(f"Не удалось нарисовать: {exc}. {details}".strip())
+            return image, caption
+        if explicit:
+            raise AIError(
+                "Не удалось построить чертёж: в описании нет точек или линий. "
+                "Опиши фигуру точнее."
+            )
+        return None
+
     try:
-        image = await draw.generate_image(prompt)
+        image = await asyncio.to_thread(draw.render_diagram, spec)
+        return image, caption
     except Exception as exc:
-        details = " | ".join(errors[-2:])
-        raise AIError(f"Не удалось нарисовать: {exc}. {details}".strip())
-    return image, caption
+        log.warning("diagram render failed: %s", exc)
+        if solution or explicit or is_diagram_task(prompt):
+            raise AIError(f"Не удалось отрисовать чертёж: {exc}")
+        try:
+            image = await draw.generate_image(image_prompt or prompt)
+        except Exception as inner:
+            details = " | ".join(errors[-2:])
+            raise AIError(f"Не удалось нарисовать: {inner}. {details}".strip())
+        return image, caption

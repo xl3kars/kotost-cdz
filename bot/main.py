@@ -23,6 +23,7 @@ from .net import system_proxy
 
 USER_COMMANDS = [
     BotCommand(command="start", description="Запустить КотостьЦДЗ"),
+    BotCommand(command="cdz", description="Найти ЦДЗ по названию и предмету"),
     BotCommand(command="help", description="Как отправить задание"),
     BotCommand(command="profile", description="Мой профиль и лимиты"),
     BotCommand(command="sub", description="Подписка Free / Mega"),
