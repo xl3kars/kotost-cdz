@@ -51,7 +51,7 @@ def start_text(name: str) -> str:
         "📎 Целую работу можно отправить в PDF или DOCX.\n"
         "📐 Для геометрии добавлю чертёж.\n\n"
         "🎁 <b>Free · 20 бесплатных запросов каждый день</b>\n"
-        "Дополнительно — 1 ₽ за ответ по желанию.\n\n"
+        "💎 Mega за Telegram Stars.\n\n"
         "/cdz — найти ЦДЗ   ·   /changelog — что нового"
     )
 
@@ -65,48 +65,23 @@ def help_text(free_limit: int) -> str:
         "📎 PDF до 10 страниц или DOCX отправь отдельным файлом до 15 МБ.\n\n"
         "💬 Можно попросить объяснить шаг или решить другим способом. "
         "Это отдельный запрос. Альбом или файл считается одним запросом.\n\n"
-        "🎁 Free · 20 бесплатных запросов в день. Дополнительный ответ — 1 ₽ по подтверждению. "
-        "Меню и ошибки не расходуют баланс.\n"
-        "/balance — баланс   ·   /paysupport — помощь с оплатой"
+        "🎁 Free · 20 бесплатных запросов в день. "
+        "Меню и ошибки не расходуют запросы.\n"
+        "/paysupport — помощь с оплатой"
     )
 
 
-def wallet_summary(user: dict) -> str:
-    remaining = user.get("free_left", 20)
-    if user["id"] in settings.admin_ids:
-        rate = "🛠 Администратор · без списаний"
-    elif has_mega(user):
-        rate = f"{mega_status(user)} · без списаний"
-    elif remaining:
-        rate = "Free обновляется в 00:00 по Москве."
-    else:
-        rate = "Можно подождать до завтра или оплатить ответ за 1 ₽."
-    return (
-        f"💰 Баланс  <b>{user.get('balance', 0)} ₽</b>\n"
-        f"🆓 Free сегодня  <b>{remaining} из 20 осталось</b>\n"
-        f"{rate}"
-    )
-
-
-def wallet_text(user: dict) -> str:
-    return (
-        "⭐ <b>Пополнение баланса</b>\n\n" + wallet_summary(user) +
-        "\n\n<b>Выбери пакет</b>\n"
-        "100 ₽  ·  50 ⭐  ·  100 запросов\n"
-        "300 ₽  ·  100 ⭐  ·  300 запросов\n"
-        "Для 300 запросов экономия составит 50 ⭐.\n\n"
-        "После 20 бесплатных запросов за день можно оплатить дополнительный ответ за 1 ₽. "
-        "Это внутренний баланс бота, вывести его нельзя. "
-        "Оплата разовая, без автосписаний звёзд.\n\n"
-        "Помощь с оплатой /paysupport"
-    )
+def quota_summary(user: dict) -> str:
+    if has_mega(user):
+        return "💎 Mega активна"
+    return f"🎁 Осталось сегодня <b>{user.get('free_left', 20)} из 20</b> · обновление в 00:00 по Москве"
 
 
 def profile_text(user: dict, used: int, free_limit: int) -> str:
     return (
         f"🐾 <b>{html.escape(full_name(user))}</b>\n"
         f"ID <code>{user['id']}</code>  ·  с {fmt_dt(user['created_at'])[:10]}\n\n"
-        f"{wallet_summary(user)}\n\n"
+        f"{quota_summary(user)}\n\n"
         "📊 <b>Твои решения</b>\n"
         f"За сегодня  <b>{used}</b>   ·   За всё время  <b>{user['solves_total']}</b>"
     )
@@ -117,10 +92,9 @@ def sub_text(user: dict, free_limit: int, mega_limit: int) -> str:
     return (
         "🐾 <b>Подписки КотостьЦДЗ</b>\n\n"
         f"Сейчас  {mega_status(user)}\n\n"
-        f"🆓 <b>Free</b> · 20 запросов в день, обновление в 00:00 по Москве.\n\n💎 <b>Mega</b> · задания {limit}. Бесплатные запросы и баланс сохраняются.\n\n"
+        f"🆓 <b>Free</b> · 20 запросов в день, обновление в 00:00 по Москве.\n\n💎 <b>Mega</b> · задания {limit}.\n\n"
         f"90 дней  ·  <b>{settings.mega_stars_90} ⭐</b>\n"
         f"Навсегда  ·  <b>{settings.mega_stars_forever} ⭐</b>\n\n"
-        "💰 Баланс дополняет Free. После лимита можно оплатить один ответ за 1 ₽."
     )
 
 
@@ -141,7 +115,7 @@ def user_card_text(user: dict, used: int, free_limit: int) -> str:
         f"Последний вход: {fmt_dt(user['last_seen_at'])}\n\n"
         f"Статус: {status}{block_reason}\n"
         f"Подписка: {sub}\n"
-        f"Сегодня: <b>{used}</b>\n{wallet_summary(user)}\n"
+        f"Сегодня: <b>{used}</b>\n{quota_summary(user)}\n"
         f"Всего решений: <b>{user['solves_total']}</b>"
     )
 

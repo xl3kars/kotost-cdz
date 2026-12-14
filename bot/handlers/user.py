@@ -16,8 +16,8 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InputMediaPhoto, Mes
 
 from .. import ai, draw
 from ..config import settings
-from ..db import Database, has_mega, today_key
-from ..keyboards import back_menu, main_menu, sub_menu, free_limit_menu, profile_menu, answer_settings
+from ..db import Database, has_mega
+from ..keyboards import back_menu, main_menu, sub_menu, profile_menu, answer_settings
 from ..texts import (
     help_text,
     limit_reached_text,
@@ -222,40 +222,11 @@ async def _send_solution(message: Message, status: Message, answer: str,
     await _send_text_answer(message, status, written)
 
 
-_extra: dict[tuple[int, int], tuple[str, float]] = {}
-
-
-@router.callback_query(F.data.startswith("extra:"))
-async def choose_extra(call: CallbackQuery, user: dict):
-    _, choice, owner = call.data.split(":")
-    if owner != str(call.from_user.id):
-        await call.answer("Это меню другого пользователя.", show_alert=True)
-        return
-    key = (call.from_user.id, call.message.chat.id)
-    _extra.pop(key, None)
-    if choice == "yes" and not user["free_left"] and user["balance"] > 0:
-        await call.answer()
-        await call.message.edit_text(
-            "Пришли задание в течение 10 минут. За один ответ спишется 1 ₽. Отмена /cancel."
-        )
-        _extra[key] = (today_key(), time.monotonic() + 600)
-    else:
-        await call.answer()
-        await call.message.edit_text("Списаний не будет. Free обновляется каждый день в 00:00 по Москве.")
-
-
-@router.message(StateFilter(None), Command("cancel"))
-async def cancel_extra(message: Message):
-    _extra.pop((message.from_user.id, message.chat.id), None)
-    await message.answer("Оплата следующего ответа отменена.")
-
-
-async def free_notice(message, uid, balance):
+async def free_notice(message):
     await message.answer(
-        "🆓 <b>Сегодня использовано 20 из 20 запросов Free</b>\n\n"
-        "В 00:00 по Москве снова будет 20. Можешь подождать или оплатить один дополнительный ответ.\n\n"
-        f"💰 Баланс  <b>{balance} ₽</b> · 1 ₽ за ответ",
-        reply_markup=free_limit_menu(uid, balance),
+        "🆓 Сегодня использовано 20 из 20 запросов Free.\n"
+        "В 00:00 по Москве лимит обновится. Чтобы продолжить сейчас, подключи Mega.",
+        reply_markup=sub_menu(),
     )
 
 
@@ -292,11 +263,9 @@ async def _handle_task(
         account = await db.get_user(uid) or user
         text_only = bool(account.get("text_only"))
         metered = not is_admin and not has_mega(account)
-        day, expires = _extra.pop((uid, message.chat.id), ("", 0))
-        approved = day == today_key() and expires > time.monotonic()
         if metered:
-            if account["free_left"] <= 0 and (not approved or account["balance"] < 1):
-                await free_notice(message, uid, account["balance"])
+            if account["free_left"] <= 0:
+                await free_notice(message)
                 return
         elif not is_admin:
             limit = await db.mega_limit()
@@ -308,7 +277,7 @@ async def _handle_task(
         async def delivered(result_kind, duration):
             _last_request[uid] = time.monotonic()
             if metered:
-                if not await db.debit_request(uid, message.chat.id, message.message_id, approved=approved):
+                if not await db.debit_request(uid, message.chat.id, message.message_id):
                     return
             await db.usage_inc(uid)
             await db.inc_solves(uid)
@@ -316,7 +285,7 @@ async def _handle_task(
             if metered and account["free_left"] <= 1:
                 fresh = await db.get_user(uid)
                 if fresh and fresh["free_left"] == 0:
-                    await free_notice(message, uid, fresh["balance"])
+                    await free_notice(message)
 
         if note and len(note) > 4000:
             note = note[:4000]
@@ -591,7 +560,6 @@ async def cdz_start(message: Message, state: FSMContext):
 @router.message(StateFilter("mesh_title", "mesh_grade", "mesh_subject", "mesh_screen"), Command("cancel"))
 async def cdz_cancel(message: Message, state: FSMContext):
     await state.clear()
-    _extra.pop((message.from_user.id, message.chat.id), None)
     await message.answer("Поиск отменён.")
 
 

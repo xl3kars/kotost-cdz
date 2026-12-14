@@ -8,10 +8,9 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
 from ..config import settings
-from ..db import Database, TOPUPS
-from .. import backup
-from ..keyboards import sub_menu, wallet_menu
-from ..texts import fmt_dt, wallet_text
+from ..db import Database
+from ..keyboards import sub_menu
+from ..texts import fmt_dt
 from ..utils.messages import safe_edit
 
 router = Router(name="payments")
@@ -34,23 +33,12 @@ PLANS: dict[str, dict] = {
 }
 
 
-for amount, stars in TOPUPS.items():
-    PLANS[f"wallet{amount}"] = {
-        "amount": amount,
-        "stars": stars,
-        "title": f"КотостьЦДЗ · +{amount} ₽",
-        "description": f"{amount} запросов по 1 ₽. Только для оплаты ответов в боте. Без вывода и автопродления.",
-    }
-
-
 def _parse_payload(payload: str | None) -> tuple[str, int] | None:
     parts = (payload or "").split(":")
-    if len(parts) != 3 or parts[0] not in ("mega", "wallet"):
+    if len(parts) != 3 or parts[0] != "mega":
         return None
     plan, uid_raw = parts[1], parts[2]
     if plan not in PLANS or not uid_raw.isdecimal() or len(uid_raw) > 20:
-        return None
-    if parts[0] != ("wallet" if "amount" in PLANS[plan] else "mega"):
         return None
     return plan, int(uid_raw)
 
@@ -63,22 +51,11 @@ def _period_text(days: int | None, user: dict | None) -> str:
     return f"на {days} дней"
 
 
-@router.message(Command("balance", "buy"))
-async def cmd_buy(message: Message, user: dict) -> None:
-    await message.answer(wallet_text(user), reply_markup=wallet_menu())
-
-
-@router.callback_query(F.data == "menu:wallet")
-async def wallet(call: CallbackQuery, user: dict) -> None:
-    await call.answer()
-    await safe_edit(call, wallet_text(user), wallet_menu())
-
-
 @router.message(Command("paysupport"))
 async def support(message: Message) -> None:
     await message.answer(
         "🧾 <b>Помощь с оплатой</b>\n\n"
-        "Проверь /balance. Если деньги не зачислены, укажи дату, сумму и номер операции из квитанции Telegram. "
+        "Если Mega не активировалась, укажи дату, сумму и номер операции из квитанции Telegram. "
         "Пароли и коды входа не нужны.\n\n"
         f'<a href="tg://user?id={min(settings.admin_ids)}">Написать администратору</a>'
     )
@@ -86,11 +63,8 @@ async def support(message: Message) -> None:
 
 TERMS = (
     "📋 <b>Условия оплаты</b>\n\n"
-    "Free даёт 20 бесплатных запросов каждый день. Только после подтверждения за дополнительный ответ "
-    "списывается 1 ₽ с внутреннего баланса. Повторный вопрос считается новым запросом. "
-    "Файл или альбом считается одним запросом. При технической ошибке списания нет.\n\n"
-    "Оплата в Telegram Stars разовая. Баланс действует только в этом боте, без вывода. "
-    "Пока действует Mega, остаток сохраняется. ИИ может ошибаться, проверяй решения.\n\n"
+    "Free даёт 20 запросов в день. Файл или альбом считается одним запросом.\n\n"
+    "Mega оплачивается один раз в Telegram Stars на выбранный срок. ИИ может ошибаться, проверяй решения.\n\n"
     "Вопросы об оплате и возврате — /paysupport."
 )
 
@@ -110,7 +84,7 @@ async def show_order(call: CallbackQuery) -> None:
     await call.answer()
     kb = InlineKeyboardBuilder()
     kb.button(text=f"Согласен · К оплате {info['stars']} ⭐", callback_data=f"invoice:{plan}")
-    kb.button(text="Назад", callback_data="menu:wallet" if "amount" in info else "menu:sub")
+    kb.button(text="Назад", callback_data="menu:sub")
     kb.adjust(1)
     await safe_edit(call, f"<b>{info['title']}  ·  {info['stars']} ⭐</b>\n\n" + TERMS, kb.as_markup())
 
@@ -124,7 +98,7 @@ async def cb_buy(call: CallbackQuery, bot: Bot) -> None:
         return
     await call.answer()
     try:
-        prefix = "wallet" if "amount" in info else "mega"
+        prefix = "mega"
         await bot.send_invoice(
             chat_id=call.from_user.id,
             title=info["title"],
@@ -207,22 +181,6 @@ async def on_paid(message: Message, db: Database, bot: Bot) -> None:
         )
 
         await message.answer("Сумма платежа не совпала со счётом. Обратись в /paysupport.")
-        return
-
-    if "amount" in info:
-        amount = info["amount"]
-        is_new = await db.top_up(payment.telegram_payment_charge_id, uid, payment.total_amount, amount)
-        user = await db.get_user(uid)
-        if is_new and backup.enabled():
-            if not await backup.upload(db):
-                log.error("Wallet backup pending for user %s", uid)
-        receipt = (f"✅ <b>Зачислено {amount} ₽</b> за {payment.total_amount} ⭐"
-                   if is_new else "Этот платёж уже учтён.")
-        await message.answer(
-            f"{receipt}\n\n💰 Баланс  <b>{user['balance']} ₽</b>\n"
-            f"🎁 Остаток Free на сегодня  <b>{user['free_left']}</b>",
-            reply_markup=wallet_menu(),
-        )
         return
 
     days = info["days"]

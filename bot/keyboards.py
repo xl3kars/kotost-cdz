@@ -4,13 +4,11 @@ from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .config import settings
-from .db import TOPUPS
 
 
 def main_menu(is_admin: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="👤 Мой профиль", callback_data="menu:profile")
-    kb.button(text="💰 Баланс", callback_data="menu:wallet")
     kb.button(text="🆓 Free · 💎 Mega", callback_data="menu:sub")
     kb.button(text="💡 Как пользоваться", callback_data="menu:help")
     kb.button(text="⚙️ Настройки", callback_data="menu:settings")
@@ -32,31 +30,9 @@ def answer_settings(text_only: bool) -> InlineKeyboardMarkup:
 
 def profile_menu() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="⭐ Пополнить баланс", callback_data="menu:wallet")
     kb.button(text="🆓 Free · 💎 Mega", callback_data="menu:sub")
     kb.button(text="🏠 В меню", callback_data="menu:home")
     kb.adjust(1, 2)
-    return kb.as_markup()
-
-
-def free_limit_menu(uid: int, balance: int) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    if balance > 0:
-        kb.button(text="Оплатить следующий ответ · 1 ₽", callback_data=f"extra:yes:{uid}")
-    kb.button(text="💰 Баланс", callback_data="menu:wallet")
-    kb.button(text="💎 Mega", callback_data="menu:sub")
-    kb.button(text="Подожду до завтра", callback_data=f"extra:no:{uid}")
-    kb.adjust(*([1, 2, 1] if balance else [2, 1]))
-    return kb.as_markup()
-
-
-def wallet_menu() -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    for amount, stars in TOPUPS.items():
-        kb.button(text=f"+{amount} ₽  ·  {stars} ⭐", callback_data=f"pay:wallet{amount}")
-    kb.button(text="👤 Профиль", callback_data="menu:profile")
-    kb.button(text="🏠 В меню", callback_data="menu:home")
-    kb.adjust(1, 1, 2)
     return kb.as_markup()
 
 
@@ -70,7 +46,6 @@ def sub_menu() -> InlineKeyboardMarkup:
         text=f"♾ Навсегда · {settings.mega_stars_forever} ⭐",
         callback_data="pay:forever",
     )
-    kb.button(text="💰 Пополнить баланс", callback_data="menu:wallet")
     kb.button(text="⬅️ В меню", callback_data="menu:home")
     kb.adjust(1, 1, 1, 1)
     return kb.as_markup()

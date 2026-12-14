@@ -30,8 +30,6 @@ USER_COMMANDS = [
     BotCommand(command="help", description="💡 Как отправить задание"),
     BotCommand(command="profile", description="👤 Профиль и запросы"),
     BotCommand(command="sub", description="🆓 Free и 💎 Mega"),
-    BotCommand(command="balance", description="💰 Баланс и пополнение"),
-    BotCommand(command="buy", description="⭐ Пополнить за звёзды"),
     BotCommand(command="terms", description="📋 Условия оплаты"),
     BotCommand(command="paysupport", description="🧾 Помощь с оплатой"),
 ]
@@ -56,8 +54,8 @@ async def setup_bot_profile(bot: Bot) -> None:
                 "📸 Пришли фото задания, скрин ЦДЗ, PDF или DOCX. Можно просто написать условие.\n"
                 "✏️ Покажу решение по шагам и объясню сложные места.\n"
                 "📐 Для геометрии подготовлю чертёж.\n\n"
-                "🎁 Free · 20 запросов в день. Дополнительно — 1 ₽ за ответ по желанию. "
-                "Пополнение за Telegram Stars ⭐"
+                "🎁 Free · 20 запросов в день. "
+                "💎 Mega за Telegram Stars ⭐"
             )
         )
         await bot.set_my_short_description(

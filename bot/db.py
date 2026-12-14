@@ -9,8 +9,6 @@ from .config import settings
 
 DAY_TZ = timezone(timedelta(hours=settings.day_tz_offset))
 
-# Daily Free quota and purchased Stars credit are independent.
-TOPUPS = {100: 50, 300: 100}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -63,22 +61,9 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
 
-CREATE TABLE IF NOT EXISTS wallets (
-    user_id INTEGER PRIMARY KEY,
-    balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0)
-);
-INSERT OR IGNORE INTO wallets(user_id) SELECT id FROM users;
-CREATE TRIGGER IF NOT EXISTS init_wallet AFTER INSERT ON users BEGIN
-    INSERT OR IGNORE INTO wallets(user_id) VALUES(NEW.id);
-END;
-
--- The payment and credit are one SQLite statement. Charge IDs are unique.
-CREATE TRIGGER IF NOT EXISTS credit_wallet AFTER INSERT ON payments
-WHEN NEW.plan IN ('wallet:100','wallet:300') BEGIN
-    INSERT INTO wallets(user_id,balance)
-    VALUES(NEW.user_id,CAST(substr(NEW.plan,8) AS INTEGER))
-    ON CONFLICT(user_id) DO UPDATE SET balance=balance+excluded.balance;
-END;
+-- Preserve historical credits and payment records without creating new wallets.
+DROP TRIGGER IF EXISTS init_wallet;
+DROP TRIGGER IF EXISTS credit_wallet;
 
 CREATE TABLE IF NOT EXISTS billed_requests (
     user_id INTEGER NOT NULL,
@@ -90,10 +75,6 @@ CREATE TABLE IF NOT EXISTS billed_requests (
 );
 CREATE INDEX IF NOT EXISTS daily_free_requests ON billed_requests(user_id,paid,created_at);
 DROP TRIGGER IF EXISTS debit_wallet;
-CREATE TRIGGER debit_wallet AFTER INSERT ON billed_requests WHEN NEW.paid=1 BEGIN
-    UPDATE wallets SET balance=balance-1
-    WHERE user_id=NEW.user_id;
-END;
 """
 
 
@@ -239,32 +220,20 @@ class Database:
 
     async def get_user(self, user_id: int) -> dict | None:
         return await self._fetchone(
-            "SELECT u.*,w.balance,MAX(0,20-(SELECT COUNT(*) FROM billed_requests "
+            "SELECT u.*,MAX(0,20-(SELECT COUNT(*) FROM billed_requests "
             "WHERE user_id=u.id AND paid=0 AND created_at>=?)) AS free_left "
-            "FROM users u JOIN wallets w ON u.id=w.user_id WHERE u.id=?",
+            "FROM users u WHERE u.id=?",
             (day_start_iso(), int(user_id)),
         )
 
-    async def debit_request(self, uid: int, chat_id: int, message_id: int, *, approved=False) -> bool:
+    async def debit_request(self, uid: int, chat_id: int, message_id: int) -> bool:
         """Recheck the daily quota atomically, including answers crossing midnight."""
         cur = await self._conn().execute(
             "INSERT INTO billed_requests(user_id,chat_id,message_id,paid,created_at) "
-            "SELECT user_id,?,?,paid,? FROM (SELECT user_id,balance, "
-            "(SELECT COUNT(*) FROM billed_requests WHERE user_id=? AND paid=0 AND created_at>=?)>=20 AS paid "
-            "FROM wallets WHERE user_id=?) WHERE paid=0 OR (? AND balance>0) "
+            "SELECT ?,?,?,0,? WHERE (SELECT COUNT(*) FROM billed_requests "
+            "WHERE user_id=? AND paid=0 AND created_at>=?) < 20 "
             "ON CONFLICT(user_id,chat_id,message_id) DO NOTHING",
-            (chat_id, message_id, iso(utcnow()), uid, day_start_iso(), uid, approved),
-        )
-        self.revision += cur.rowcount
-        return cur.rowcount == 1
-
-    async def top_up(self, charge_id: str, uid: int, stars: int, amount: int) -> bool:
-        if not charge_id or amount not in TOPUPS or TOPUPS[amount] != stars:
-            raise ValueError("Invalid Stars payment")
-        cur = await self._conn().execute(
-            "INSERT INTO payments(charge_id,user_id,stars,plan,created_at) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(charge_id) DO NOTHING",
-            (charge_id, uid, stars, f"wallet:{amount}", iso(utcnow())),
+            (uid, chat_id, message_id, iso(utcnow()), uid, day_start_iso()),
         )
         self.revision += cur.rowcount
         return cur.rowcount == 1
