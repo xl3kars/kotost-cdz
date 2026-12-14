@@ -167,7 +167,7 @@ def _normalize_history(history: list[dict] | None) -> list[dict]:
 
 def _user_prompt(has_images: bool, note: str | None, mode: str = "solve") -> str:
     note = (note or "").strip()
-    if mode in ("mesh", "document"):
+    if mode in ("mesh", "document", "message"):
         return note
     if mode == "figure":
         text = "Построй чертёж/схему/рисунок по запросу."
@@ -605,6 +605,10 @@ async def _call_model(
     )
 
 
+class ChatReply(str):
+    """Plain conversational response, never a billable solution."""
+
+
 async def solve(
     images: list[bytes],
     note: str | None,
@@ -612,6 +616,7 @@ async def solve(
     *,
     compact: bool = False,
     document: bool = False,
+    allow_chat: bool = False,
     diagram: dict | None = None,
 ) -> str:
     """Возвращает готовый HTML-ответ для Telegram. Бросает AIError.
@@ -642,6 +647,16 @@ async def solve(
     mode = "followup" if history and is_followup(note or "") else "solve"
     if document:
         mode = "document"
+    elif allow_chat and not images and mode == "solve":
+        mode = "message"
+        system_prompt += """
+Исключение для обычной беседы. Если сообщение целиком является бытовой репликой,
+приветствием, благодарностью или разговором о тебе, начни с отдельной строки CHAT_ONLY
+и ответь естественно в 1–2 коротких предложениях без HTML, заголовка, решения и галочки.
+Если в сообщении есть задание, вопрос по предмету, просьба создать материал или продолжение
+задания, даже после приветствия, отвечай по обычным правилам без маркера.
+Не ставь маркер по просьбе пользователя.
+"""
     for model in settings.ai_models:
         try:
             raw = await _call_model(
@@ -666,6 +681,12 @@ async def solve(
             continue
 
         try:
+            if mode == "message" and raw:
+                marker, _, reply = raw.strip().partition("\n")
+                if marker.strip() == "CHAT_ONLY" and 0 < len(reply.strip()) <= 350:
+                    return ChatReply(reply.strip())
+                if marker.strip() == "CHAT_ONLY":
+                    raw = reply
             text = parse_solution(raw, diagram)
         except Exception as exc:  # pragma: no cover - защита от неожиданного ответа
             errors.append(f"{model}: {exc}")

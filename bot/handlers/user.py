@@ -27,6 +27,7 @@ from ..texts import (
 )
 from .. import mesh
 from ..changelog import changelog
+from ..conversation import small_talk
 from ..utils.attachments import FileLimit, read_attachment
 from ..utils.images import prepare_image
 from ..utils.messages import safe_edit, split_message, strip_html
@@ -330,7 +331,7 @@ async def _handle_task(
             log.info("drew user=%s ms=%s", uid, duration_ms)
             return
 
-        status = await message.answer("⏳ <i>Смотрю задание…</i>")
+        status = await message.answer("💭 <i>Думаю…</i>" if kind == "text" else "⏳ <i>Смотрю задание…</i>")
         started = time.monotonic()
         try:
             diagram_spec = {}
@@ -391,6 +392,7 @@ async def _handle_task(
                 compact=False,
                 document=document,
                 diagram=diagram_spec if not document else None,
+                allow_chat=kind == "text" and not explicit_draw and not followup,
             )
         except Exception as exc:  # noqa: BLE001 - показываем пользователю понятный текст
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -418,6 +420,10 @@ async def _handle_task(
             return
 
         duration_ms = int((time.monotonic() - started) * 1000)
+
+        if isinstance(answer, ai.ChatReply):
+            await status.edit_text(str(answer), parse_mode=None)
+            return
 
         async def send_result(diagram=None):
             await _send_solution(message, status, answer, diagram)
@@ -495,6 +501,10 @@ async def cdz_cancel(message: Message, state: FSMContext):
 @router.message(StateFilter("mesh_title", "mesh_subject", "mesh_screen"), F.text & ~F.text.startswith("/"))
 async def cdz_input(message: Message, state: FSMContext, bot: Bot, db: Database, user: dict):
     value = message.text.strip()
+    reply = small_talk(value)
+    if reply:
+        await message.answer(reply)
+        return
     if not 1 <= len(value) <= 300 or "://" in value:
         await message.answer("Пришли текст без ссылки, до 300 символов.")
         return
@@ -670,6 +680,10 @@ async def on_task_media(
 @router.message(StateFilter(None), F.text & ~F.text.startswith("/"))
 async def on_task_text(message: Message, bot: Bot, db: Database, user: dict) -> None:
     text = (message.text or "").strip()
+    reply = small_talk(text)
+    if reply:
+        await message.answer(reply)
+        return
     if len(text) < 3:
         await message.answer("Пришли фото задания или напиши условие текстом.")
         return
