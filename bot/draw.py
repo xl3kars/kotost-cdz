@@ -597,13 +597,18 @@ def _render_diagram(spec: dict) -> bytes:
         zorder=4,
     )
 
+    # Transfer pixels directly instead of encoding and reopening an intermediate PNG.
+    from PIL import Image
+    try:
+        fig.canvas.draw()
+        image = Image.frombuffer("RGBA", fig.canvas.get_width_height(),
+                                 fig.canvas.buffer_rgba(), "raw", "RGBA", 0, 1).convert("RGB")
+    finally:
+        plt.close(fig)
+    _tile_marks(image)
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", dpi=150, facecolor=fig.get_facecolor())
-    plt.close(fig)
-    data = buffer.getvalue()
-    if len(data) < 1000:
-        raise ValueError("не удалось отрисовать чертёж")
-    return _marked_png(data)
+    image.save(buffer, format="PNG", compress_level=1)
+    return buffer.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -648,15 +653,6 @@ def _tile_marks(image, text=WATERMARK, opacity=32):
         offset = (image.width - tile.width) // 2 + (row % 2) * dx // 2
         for x in range(offset % dx - dx, image.width, dx):
             image.paste(tile, (x, y - tile.height // 2), tile)
-
-
-def _marked_png(data):
-    from PIL import Image
-    image = Image.open(io.BytesIO(data)).convert("RGB")
-    _tile_marks(image)
-    out = io.BytesIO()
-    image.save(out, format="PNG")
-    return out.getvalue()
 
 
 def watermark_image(data: bytes, text: str = WATERMARK) -> bytes:
@@ -823,12 +819,39 @@ def stack_fractions(text: str) -> str:
     return text
 
 
+def _math_width(text: str) -> float:
+    # Approximate advances in em for proportional Telegram fonts.
+    return sum(.2 if ch == "\u2009" else .26 if ch in " .,:;!" else .35 if ch in "()[]il"
+               else .6 if ch in "+−=×÷─" else .56 for ch in text)
+
+
+def _math_pad(width: float) -> str:
+    # Figure spaces track the font's digit width and survive leading whitespace trimming.
+    digits = int(width / .56)
+    return "\u2007" * digits + "\u2009" * round((width - digits * .56) / .2)
+
+
 def telegram_fractions(answer: str) -> str:
-    """Use fixed-width rows for fractions in Telegram text and captions."""
+    """Stack fractions in ordinary Telegram text without a code panel."""
     from .utils.messages import strip_html
 
+    def plain_math(match):
+        body = match[2]
+        if re.search(r"<code\b", body, re.I):
+            return match[0]
+        if re.search(r"[⁄∕÷×√±−²³¼½¾⅐-⅞]|\d|\w\s*[/+=-]\s*\w", body):
+            if not re.search(r"\b(?:def|import|return|function|print|class|const|for|while)\b", body):
+                return body
+        return match[0]
+
+    answer = re.sub(r"<(pre|code)\b[^>]*>(.*?)</\1>", plain_math, answer, flags=re.I | re.S)
     result = []
+    in_code = False
     for line in answer.split("\n"):
+        if in_code or re.search(r"<(?:pre|code)\b", line, re.I):
+            in_code = not bool(re.search(r"</(?:pre|code)>", line, re.I))
+            result.append(line)
+            continue
         plain = stack_fractions(strip_html(line))
         if not re.search(_STACK, plain) or "://" in plain:
             result.append(line)
@@ -842,22 +865,25 @@ def telegram_fractions(answer: str) -> str:
         def flush():
             block = "\n".join(row.rstrip() for row in rows if row.strip())
             if block:
-                result.append("<pre>" + html.escape(block) + "</pre>")
+                # Keep the first numerator indented when clients trim whitespace.
+                result.append(("\u2060" if block.startswith(("\u2007", "\u2009")) else "") + html.escape(block))
             rows[:] = ["", "", ""]
 
         for token in _WORD_RE.findall(plain):
-            if re.fullmatch(_STACK, token):
+            fraction = re.fullmatch(_STACK, token)
+            if fraction:
                 top, bottom = token.split("⁄")
-                width = max(3, len(top), len(bottom))
-                cells = (top.center(width), "─" * width, bottom.center(width))
-            else:
-                cells = (" " * len(token), token, " " * len(token))
-            if len(rows[1]) + len(cells[1]) > 30:
+                token = "─" * max(3, len(top) + 1, len(bottom) + 1)
+            if len(rows[1]) + len(token) > 30:
                 flush()
             if token.isspace() and not rows[1]:
                 continue
-            for i, cell in enumerate(cells):
-                rows[i] += cell
+            if fraction:
+                center = _math_width(rows[1]) + _math_width(token) / 2
+                for index, value in ((0, top), (2, bottom)):
+                    gap = center - _math_width(value) / 2 - _math_width(rows[index])
+                    rows[index] += _math_pad(max(0, gap)) + value
+            rows[1] += token
         flush()
     return "\n".join(result)
 

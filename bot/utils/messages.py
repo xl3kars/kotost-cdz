@@ -26,6 +26,8 @@ def split_message(text: str, limit: int = 3900) -> list[str]:
     current = ""
     # Keep multi-row formulas together across Telegram message boundaries.
     blocks = re.sub(r"<pre>[^<]*</pre>", lambda m: m[0].replace("\n", "\x00"), text)
+    blocks = re.sub(r"(?m)^\u2060[^\n]*\n[^\n]*─{3,}[^\n]*\n[^\n]+",
+                    lambda m: m[0].replace("\n", "\x00"), blocks)
     for line in blocks.split("\n"):
         line = line.replace("\x00", "\n")
         if len(line) > limit:

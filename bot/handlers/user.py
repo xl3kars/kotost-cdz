@@ -123,12 +123,9 @@ async def _send_text_answer(message: Message, status: Message, answer: str) -> N
             await message.answer(strip_html(chunk))
 
 
-async def _send_solution(message: Message, status: Message, answer: str) -> None:
-    await _send_text_answer(message, status, draw.telegram_fractions(answer))
-    await _send_card(message, answer)
-
-
-async def _send_card(message: Message, answer: str, diagram: bytes | None = None) -> None:
+async def _send_solution(message: Message, status: Message, answer: str,
+                         diagram: bytes | None = None) -> None:
+    written = draw.telegram_fractions(answer)
     try:
         card = await asyncio.to_thread(
             draw.render_solution_card, answer, diagram, "Решение задания"
@@ -138,10 +135,45 @@ async def _send_card(message: Message, answer: str, diagram: bytes | None = None
         card = diagram
 
     if card:
+        # Keep HTML tags and multi-line fractions intact at the caption boundary.
+        fits = len(strip_html(written).encode("utf-16-le")) <= 2048
+        caption = written
+        if not fits:
+            # Put the final answer on the photo even if the full explanation is long.
+            last = re.search(r"(?im)^[^\n]{0,16}ответ\b.*\Z", written, re.S)
+            summary = last[0] if last else ""
+            if not summary or len(summary.encode("utf-16-le")) > 1800:
+                summary = "Решение задания"
+            caption = summary + "\n\n<i>Полный текст ниже</i>"
         try:
-            await message.answer_photo(BufferedInputFile(card, filename="solution.png"))
+            await message.answer_photo(
+                BufferedInputFile(card, filename="solution.png"),
+                caption=caption, parse_mode="HTML",
+            )
+        except TelegramBadRequest:
+            # Oversized images can still be delivered as original PNGs.
+            try:
+                await message.answer_document(
+                    BufferedInputFile(card, filename="solution.png"),
+                    caption=strip_html(caption), parse_mode=None,
+                )
+            except Exception:
+                log.exception("failed to send solution file")
+                await _send_text_answer(message, status, written)
+                return
         except Exception:
-            log.exception("failed to send separate solution photo")
+            log.exception("failed to send solution photo")
+            await _send_text_answer(message, status, written)
+            return
+        await _delete(status)
+        if not fits:
+            for chunk in split_message(written):
+                try:
+                    await message.answer(chunk)
+                except TelegramBadRequest:
+                    await message.answer(strip_html(chunk), parse_mode=None)
+        return
+    await _send_text_answer(message, status, written)
 
 
 async def _handle_task(
@@ -274,10 +306,11 @@ async def _handle_task(
         status = await message.answer("⏳ <i>Смотрю задание…</i>")
         started = time.monotonic()
         try:
+            diagram_spec = {}
             photo_answer = None
             full_work = None
             if kind == "photo" and images and state and task_text.lower() != "только фото":
-                result = await mesh.recognize(images, solve_photo=True, note=task_text, history=history)
+                result = await mesh.recognize(images, solve_photo=True, note=task_text, history=history, diagram=diagram_spec)
                 if isinstance(result, str):
                     photo_answer, shots = result, []
                 else:
@@ -327,6 +360,7 @@ async def _handle_task(
                 history=history,
                 compact=False,
                 document=document,
+                diagram=diagram_spec if not document else None,
             )
         except Exception as exc:  # noqa: BLE001 - показываем пользователю понятный текст
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -373,6 +407,16 @@ async def _handle_task(
             _remember(uid, "user", task_text)
         _remember(uid, "assistant", answer)
 
+        if diagram_spec:
+            try:
+                image = await asyncio.to_thread(draw.render_diagram, diagram_spec)
+            except Exception:
+                log.warning("invalid inline diagram, retrying separately", exc_info=True)
+                need_figure = True
+            else:
+                await _send_solution(message, status, answer, image)
+                return
+
         if not need_figure:
             need_figure = bool(re.search(
                 r"треугольник|биссектрис|гипотенуз|катет|трапец|ромб|параллелограмм|окружност|прямоугольник|четыр[её]хугольник|пирамида|∠|△",
@@ -382,8 +426,6 @@ async def _handle_task(
             await _send_solution(message, status, answer)
             return
 
-        await _send_text_answer(message, status, draw.telegram_fractions(answer))
-        log.info("text delivered user=%s ms=%d", uid, (time.monotonic() - started) * 1000)
         try:
             fig = await ai.figure(
                 task_text,
@@ -396,14 +438,14 @@ async def _handle_task(
             log.exception("figure error after solve (user=%s)", uid)
             fig = None
         if fig:
-            await _send_card(message, answer, fig[0])
+            await _send_solution(message, status, answer, fig[0])
             return
         if explicit_draw:
             answer += (
                 "\n\n<i>✏️ Чертёж не получился — попробуй попросить ещё раз.</i>"
             )
 
-        await _send_card(message, answer)
+        await _send_solution(message, status, answer)
 
 
 @router.message(Command("cdz"))
