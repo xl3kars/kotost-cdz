@@ -11,6 +11,12 @@ DAY_TZ = timezone(timedelta(hours=settings.day_tz_offset))
 
 
 SCHEMA = """
+-- Keep claimed slots even after deletion, cancellation or expiration.
+CREATE TABLE IF NOT EXISTS mega_gifts (
+    user_id INTEGER PRIMARY KEY,
+    granted_at TEXT NOT NULL,
+    lifetime INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY,
     username      TEXT,
@@ -154,6 +160,39 @@ class Database:
         )
         await self.conn.commit()
 
+    async def start_mega_gifts(self) -> None:
+        """Install the first-50 campaign on the bot's registration connection."""
+        conn = self._conn()
+        # The unique claim and the subscription change are one SQLite statement.
+        await conn.executescript("""
+            CREATE TEMP TRIGGER IF NOT EXISTS apply_first50 AFTER INSERT ON mega_gifts
+            WHEN NEW.lifetime=0 BEGIN
+                UPDATE users SET sub_plan='mega',
+                  sub_until=strftime('%Y-%m-%dT%H:%M:%S+00:00',
+                    CASE WHEN sub_plan='mega' AND julianday(sub_until)>julianday(NEW.granted_at)
+                    THEN sub_until ELSE NEW.granted_at END, '+90 days')
+                WHERE id=NEW.user_id;
+            END;
+        """)
+        claim = """
+            INSERT OR IGNORE INTO mega_gifts(user_id,granted_at,lifetime)
+            SELECT id,strftime('%Y-%m-%dT%H:%M:%S+00:00','now'),
+                   CASE WHEN sub_plan='mega' AND
+                     CAST(substr(sub_until,1,4) AS INTEGER)>=strftime('%Y','now')+50
+                   THEN 1 ELSE 0 END
+            FROM users WHERE first_name<>'' AND id NOT IN (SELECT user_id FROM mega_gifts)
+            ORDER BY created_at,id LIMIT (SELECT max(0,50-count(*)) FROM mega_gifts)
+        """
+        # Admin-created placeholders qualify only when their owner first visits.
+        for event, name in (("INSERT", "register"), ("UPDATE OF first_name", "visit")):
+            await conn.execute(f"""
+                CREATE TEMP TRIGGER IF NOT EXISTS first50_{name} AFTER {event} ON users
+                WHEN NEW.first_name<>'' AND (SELECT count(*) FROM mega_gifts)<50
+                  AND NOT EXISTS(SELECT 1 FROM mega_gifts WHERE user_id=NEW.id)
+                BEGIN {claim}; END
+            """)
+        await self._write(claim)
+
     async def close(self) -> None:
         if self.conn is not None:
             await self.conn.close()
@@ -220,7 +259,7 @@ class Database:
 
     async def get_user(self, user_id: int) -> dict | None:
         return await self._fetchone(
-            "SELECT u.*,MAX(0,20-(SELECT COUNT(*) FROM billed_requests "
+            "SELECT u.*,(SELECT granted_at FROM mega_gifts WHERE user_id=u.id AND lifetime=0) AS gift_date,MAX(0,20-(SELECT COUNT(*) FROM billed_requests "
             "WHERE user_id=u.id AND paid=0 AND created_at>=?)) AS free_left "
             "FROM users u WHERE u.id=?",
             (day_start_iso(), int(user_id)),

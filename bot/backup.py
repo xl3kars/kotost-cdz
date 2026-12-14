@@ -85,7 +85,8 @@ async def backup_loop(db: Database, stop: asyncio.Event) -> None:
     last_revision = -1
     while not stop.is_set():
         try:
-            await asyncio.wait_for(stop.wait(), timeout=settings.backup_interval_sec)
+            interval = settings.backup_interval_sec
+            await asyncio.wait_for(stop.wait(), timeout=min(interval, 30) if last_revision < 0 else interval)
             return
         except asyncio.TimeoutError:
             pass

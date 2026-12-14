@@ -78,10 +78,13 @@ def quota_summary(user: dict) -> str:
 
 
 def profile_text(user: dict, used: int, free_limit: int) -> str:
+    gift = ""
+    if user.get("gift_date") and has_mega(user) and not is_forever(user):
+        gift = f"🎁 В подарок за раннюю регистрацию добавлено 90 дней.\n{mega_status(user)}\n\n"
     return (
         f"🐾 <b>{html.escape(full_name(user))}</b>\n"
         f"ID <code>{user['id']}</code>  ·  с {fmt_dt(user['created_at'])[:10]}\n\n"
-        f"{quota_summary(user)}\n\n"
+        f"{quota_summary(user)}\n\n{gift}"
         "📊 <b>Твои решения</b>\n"
         f"За сегодня  <b>{used}</b>   ·   За всё время  <b>{user['solves_total']}</b>"
     )

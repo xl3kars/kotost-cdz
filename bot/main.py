@@ -103,6 +103,7 @@ async def main() -> None:
     if await backup_mod.restore(db.path):
         log.info("database restored from HF dataset %s", settings.hf_db_repo)
     await db.connect()
+    await db.start_mega_gifts()
 
     proxy = system_proxy()
     session = AiohttpSession(proxy=proxy) if proxy else None
