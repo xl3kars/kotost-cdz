@@ -1,0 +1,48 @@
+"""Обновляйте список сверху перед выпуском новой версии."""
+from __future__ import annotations
+
+import logging
+
+from aiogram import BaseMiddleware
+from aiogram.types import Message
+
+log = logging.getLogger(__name__)
+
+RELEASES = (
+    ("14 декабря 2026", (
+        "После перезапуска при первом сообщении в личном чате появится список изменений. Посмотреть его снова можно командой /changelog.",
+        "Бот распознаёт скриншоты ЦДЗ МЭШ и спрашивает название работы. Если вариант не найден, решает видимое задание.",
+        "Можно прислать PDF до 10 страниц или Word (.docx). Бот разберёт задания по порядку.",
+        "Подпись «только фото» отключает поиск ЦДЗ для этого снимка.",
+    )),
+)
+
+
+def changelog(*, latest=False):
+    sections = ["✨ <b>Что нового в КотостьЦДЗ</b>"]
+    for date, changes in (RELEASES[:1] if latest else RELEASES):
+        sections.append(f"<b>{date}</b>\n" + "\n".join(f"• {item}" for item in changes))
+    return "\n\n".join(sections)
+
+
+class ReleaseNotice(BaseMiddleware):
+    """One automatic notice per private chat and process lifetime."""
+
+    def __init__(self):
+        self.seen: set[int] = set()
+
+    async def __call__(self, handler, event, data):
+        if (isinstance(event, Message) and event.chat.type == "private"
+                and (event.text or event.photo or event.document)):
+            uid = event.chat.id
+            command = (event.text or "").partition(" ")[0].partition("@")[0]
+            if command == "/changelog":
+                self.seen.add(uid)
+            elif uid not in self.seen:
+                self.seen.add(uid)
+                try:
+                    await event.answer(changelog(latest=True), disable_notification=True)
+                except Exception:
+                    self.seen.discard(uid)
+                    log.warning("Could not display release notice for %s", uid)
+        return await handler(event, data)

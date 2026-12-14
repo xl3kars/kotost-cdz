@@ -14,6 +14,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, ErrorEvent
 
 from . import backup as backup_mod
+from .changelog import ReleaseNotice, changelog
 from .config import settings
 from .db import Database
 from .handlers import admin, payments, user
@@ -24,6 +25,7 @@ from .net import system_proxy
 USER_COMMANDS = [
     BotCommand(command="start", description="Запустить КотостьЦДЗ"),
     BotCommand(command="cdz", description="Найти ЦДЗ по названию и предмету"),
+    BotCommand(command="changelog", description="Что нового в боте"),
     BotCommand(command="help", description="Как отправить задание"),
     BotCommand(command="profile", description="Мой профиль и лимиты"),
     BotCommand(command="sub", description="Подписка Free / Mega"),
@@ -109,6 +111,8 @@ async def main() -> None:
     dp = Dispatcher(storage=MemoryStorage())
     dp.message.middleware(AlbumMiddleware())
     dp.message.middleware(AccessMiddleware(db))
+    notices = ReleaseNotice()
+    dp.message.middleware(notices)
     dp.callback_query.middleware(AccessMiddleware(db))
     dp.include_routers(admin.router, payments.router, user.router)
 
@@ -133,8 +137,9 @@ async def main() -> None:
         for admin_id in settings.admin_ids:
             try:
                 await bot.send_message(
-                    admin_id, f"✅ КотостьЦДЗ запущен: @{me.username}"
+                    admin_id, f"✅ КотостьЦДЗ запущен · @{me.username}\n\n{changelog(latest=True)}"
                 )
+                notices.seen.add(admin_id)
             except Exception:
                 log.warning("cannot notify admin %s on startup", admin_id)
         try:

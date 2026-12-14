@@ -27,6 +27,7 @@ from ..texts import (
     sub_text,
 )
 from .. import mesh
+from ..changelog import changelog
 from ..utils.attachments import FileLimit, read_attachment
 from ..utils.images import prepare_image
 from ..utils.messages import safe_edit, split_message, strip_html
@@ -460,10 +461,15 @@ async def cdz_input(message: Message, state: FSMContext, bot: Bot, db: Database,
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Для поиска по названию и предмету отправь /cdz.")
     is_admin = bool(message.from_user and message.from_user.id in settings.admin_ids)
     name = (message.from_user.first_name if message.from_user else "") or "друг"
-    await message.answer(start_text(name), reply_markup=main_menu(is_admin))
+    await message.answer(start_text(name) + "\n\n/cdz — поиск по названию и предмету\n/changelog — что нового", reply_markup=main_menu(is_admin))
+
+
+@router.message(Command("changelog"))
+async def cmd_changelog(message: Message) -> None:
+    for part in split_message(changelog()):
+        await message.answer(part)
 
 
 @router.message(Command("help"))
