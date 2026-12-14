@@ -398,8 +398,12 @@ async def _handle_task(
                     info["title"] = work[0]
                     info["difficulty"] = mesh.level(info.get("difficulty"), work[0])
                     heading = mesh.describe(info) + "\n\n"
-                    await status.edit_text(heading + "Ищу работу…")
-                full_work = await mesh.by_title(*work, shots=shots or [])
+                await status.edit_text(heading + "🔎 Ищу в библиотеке МЭШ…")
+
+                async def found(title, count):
+                    await status.edit_text(f"📚 {html.escape(title)}\nНашёл заданий: {count}. Решаю…")
+
+                full_work = await mesh.by_title(*work, shots=shots or [], progress=found)
                 if full_work and "Подходят несколько вариантов." in full_work:
                     await status.edit_text(full_work)
                     return
@@ -407,12 +411,13 @@ async def _handle_task(
                     link = f'<a href="{html.escape(url(work[0]))}">Открыть поиск МЭШ</a>'
                     if not shots or not any(x["question"] for x in shots):
                         await status.edit_text(
-                            heading + f"Полный вариант не найден. {link}\nПришли скрин задания, PDF или DOCX.",
+                            heading + f"Полный вариант не удалось открыть. {link}\nПришли скрин задания, PDF или DOCX.",
                             disable_web_page_preview=True)
                         return
+                    await status.edit_text("Полная работа недоступна. Решаю задание со скрина…")
                     visible = "\n".join(x["question"] for x in shots)
-                    solved = await ai.solve(images or [], "Реши только видимые задания без догадок:\n" + visible)
-                    full_work = heading + f"Полный вариант не найден. {link}\nРешение по скриншоту\n\n{solved}"
+                    solved = await ai.solve(images or await _download_context_images(bot, uid), "Реши только видимые задания без догадок:\n" + visible)
+                    full_work = heading + f"Полный вариант не удалось открыть. {link}\nРешение по скриншоту\n\n{solved}"
             if document:
                 await status.edit_text(f"📄 Вижу {kind.upper()}. Решаю задания по порядку…")
                 history = []

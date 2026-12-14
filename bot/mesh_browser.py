@@ -1,6 +1,7 @@
 """Browser integration for the visible МЭШ catalogue."""
 import asyncio
 import os
+import time
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -63,43 +64,142 @@ def card_grade(lines):
     return int(match[1]) if match else 0
 
 
+class Ambiguous(Exception):
+    pass
+
+
+_CACHE = {}
+_PENDING = set()
+CARD = 'a[href*="/cms/materials/"][href*="/launch"], a[href*="/material/"]'
+LINK = re.compile(r"https://uchebnik\.mos\.ru/(?:cms/materials/[a-f0-9-]+/launch|material/[a-f0-9-]+)/?")
+
+
+async def catalogue(page, query):
+    await page.goto(url(query), wait_until="domcontentloaded", timeout=4500)
+    cards = page.locator(CARD)
+    await cards.first.wait_for(state="attached", timeout=3500)
+    return await cards.evaluate_all("""cards => cards.map(a => ({
+        link:a.href.split('?')[0], text:a.innerText,
+        title:a.querySelector('img[alt]')?.alt || ''
+    }))""")
+
+
+def select_cards(rows, title, subject, shots):
+    from .mesh import title_matches
+    choices = {}
+    for row in rows:
+        lines = [key(x) for x in row["text"].splitlines() if x.strip()]
+        if not LINK.fullmatch(row["link"]) or not {"цдз","тест"}.intersection(lines) or (subject and key(subject) not in lines):
+            continue
+        grade = card_grade(lines)
+        if any(grade and x.get("grade") and grade != x["grade"] for x in shots):
+            continue
+        # The catalogue puts highlighted fragments of a single title on separate lines.
+        start = next((i+1 for i,x in enumerate(lines) if "класс" in x), 0)
+        end = next((i-1 for i,x in enumerate(lines) if re.fullmatch(r"\d\d\.\d\d\.\d{2,4}", x)), len(lines))
+        names = [row["title"], " ".join(lines[start:end])]
+        name = next((n for n in names if title_matches(title, n, shots)), None)
+        if name:
+            choices[row["link"]] = (grade, name)
+    exact = {k:v for k,v in choices.items() if key(v[1]) == key(title)}
+    return exact or choices
+
+
+async def read_work(page, link, name):
+    from .mesh import search_key
+    await page.goto(link, wait_until="domcontentloaded", timeout=4200)
+    launched = False
+    for _ in range(18):
+        for frame in page.frames:
+            if frame.is_detached():
+                continue
+            body = await frame.locator("body").inner_text(timeout=750)
+            tasks = extract(body)
+            if tasks and search_key(name) in search_key(body):
+                return tasks
+        if not launched and "/material/" in page.url:
+            launch = page.locator('a[href*="/cms/materials/"][href*="/launch"]')
+            if await launch.count() == 1:
+                target = await launch.first.evaluate("a => a.href")
+                if LINK.fullmatch(target):
+                    launched = True
+                    await page.goto(target, wait_until="domcontentloaded", timeout=3500)
+        await asyncio.sleep(.15)
+    return []
+
+
 async def fetch(title, subject, shots=()):
-    from .mesh import compatible, title_matches
+    from .mesh import compatible, search_key
     if os.getenv("MESH_BROWSER") != "1":
-        return []
+        return None
+    words = search_key(title).split()
+    if not words:
+        return None
+    queries = list(dict.fromkeys([" ".join(words[:5]), " ".join(words[:2])]))
+    public = bool(os.getenv("MESH_CHROMIUM"))
+
+    def cached_rows(query):
+        cached = _CACHE.get(query)
+        if public and cached and cached[0] > time.monotonic():
+            return cached[1]
+        return None
+
+    if all(cached_rows(q) is not None and not select_cards(cached_rows(q),title,subject,shots)
+           for q in queries):
+        return None
     async with LOCK, browser() as page:
-        await page.goto(url(title), wait_until="domcontentloaded")
-        cards = page.locator('a[href*="/cms/materials/"][href$="/launch"]')
-        await cards.first.wait_for(timeout=15000)
-        links = {}
-        for card in await cards.all():
-            lines = [key(x) for x in (await card.inner_text()).splitlines()]
-            if (not subject or key(subject) in lines) and "цдз" in lines and any(title_matches(title, line, shots) for line in lines):
-                link = await card.evaluate("a => a.href")
-                if re.fullmatch(r"https://uchebnik\.mos\.ru/cms/materials/[a-f0-9-]+/launch", link):
-                    grade = card_grade(lines)
-                    if not any(grade and x.get("grade") and grade != x["grade"] for x in shots):
-                        links[link] = grade
-        if len(links) > (5 if shots else 1):
+        choices = {}
+        for query in queries:
+            rows = cached_rows(query)
+            if rows is None:
+                rows = await catalogue(page, query)
+                if public and rows:
+                    if len(_CACHE) >= 64:
+                        _CACHE.pop(next(iter(_CACHE)))
+                    _CACHE[query] = time.monotonic()+300, rows
+            choices = select_cards(rows, title, subject, shots)
+            if choices:
+                break
+        if not choices:
             return None
-        found = []
-        for link, grade in links.items():
-            await page.goto(link, wait_until="domcontentloaded")
-            tasks = []
-            for _ in range(24):
-                for frame in page.frames:
-                    text = await frame.locator("body").inner_text(timeout=3000)
-                    tasks = extract(text) if key(title) in key(text) else []
-                    if tasks:
-                        break
-                if tasks:
-                    break
-                await asyncio.sleep(.5)
+        variants = "\n".join(f"• {n} " + (f"({g} класс)" if g else "") for g,n in list(choices.values())[:4])
+        if len(choices) > 3 or (len(choices)>1 and not any(x.get("question") for x in shots)):
+            raise Ambiguous(variants)
+
+        async def check(link, grade, name, tab):
+            tasks = await read_work(tab, link, name)
             if not tasks:
                 return None
             if compatible(tasks, grade, shots):
-                found.append((tasks, grade))
-        return found[0] if len(found) == 1 else None
+                return tasks, grade, name
+            return False
+
+        tabs = [page] + [await page.context.new_page() for _ in range(len(choices)-1)]
+        results = await asyncio.gather(*(check(link, g, n, tab)
+            for (link,(g,n)),tab in zip(choices.items(),tabs)), return_exceptions=True)
+        found = [r for r in results if isinstance(r, tuple)]
+        if len(choices)>1 and (len(found)>1 or any(r is None or isinstance(r, Exception) for r in results)):
+            raise Ambiguous(variants)
+        return found[0] if len(found)==1 else None
+
+
+async def timed_fetch(title, subject, shots, timeout=9):
+    # Browser cleanup may take longer than the user-facing search deadline.
+    job = asyncio.create_task(fetch(title, subject, shots))
+    _PENDING.add(job)
+    def finished(task):
+        _PENDING.discard(task)
+        if not task.cancelled():
+            task.exception()
+    job.add_done_callback(finished)
+    try:
+        done, _ = await asyncio.wait([job], timeout=timeout)
+        if not done:
+            raise TimeoutError("МЭШ")
+        return job.result()
+    finally:
+        if not job.done():
+            job.cancel()
 
 
 async def login():

@@ -46,7 +46,7 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch, AsyncMock
         from bot import mesh
         from bot.handlers import user
-        raw = '[{"title":"Дроби. Задания повышенной сложности","grade":"6 класс","question":"1/2 + 1/4"}]'
+        raw = '[{"marker":"МЭШ","title":"Дроби. Задания повышенной сложности","grade":"6 класс","question":"1/2 + 1/4"}]'
         state, db, message = AsyncMock(), AsyncMock(), AsyncMock()
         db.get_user.return_value = {"free_left": 100, "balance": 0}
         db.usage_today.return_value = 0
@@ -77,3 +77,41 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
             shots = await mesh.recognize([b"img"])
         self.assertEqual(mesh.details(shots)["title"], "Дроби")
         self.assertTrue(mesh.compatible(["1/2 + 1/4"], 5, shots))
+
+class SearchTests(unittest.IsolatedAsyncioTestCase):
+    def test_partial(self):
+        from bot.mesh import title_matches
+        name = "Информационный объём сообщения. Единицы измерения информации. Задания базовой сложности"
+        self.assertTrue(title_matches("Информационный объем сообщения. Единицы измер...", name, []))
+        self.assertTrue(title_matches("Информационный обьем сообщения единицы измерения информации", name, []))
+        self.assertFalse(title_matches("Информационный объем сообщения. Единицы измерения информации", name, [{"difficulty":"высокая"}]))
+        self.assertFalse(title_matches("Уравнения вариант 12","Уравнения вариант 13",[]))
+
+    def test_public_card(self):
+        from bot.mesh_browser import select_cards
+        row = dict(link="https://uchebnik.mos.ru/material/abc-111",title="",
+                   text="ИНФОРМАТИКА\nЗапустить\nТест\n7 класс\nИнформационный\nобъём сообщения\nАвтор\n15.12.26\n20")
+        self.assertTrue(select_cards([row], "Информационный объем сообщ", "Информатика", []))
+        self.assertFalse(select_cards([row], "Информационный объем сообщ", "Информатика", [{"grade": 9}]))
+
+    async def test_no_false_mesh(self):
+        from bot import mesh
+        from unittest.mock import patch, AsyncMock
+        with patch.object(mesh.ai, "_call_model", AsyncMock(return_value='[{"title":"Тест","question":"2+2"}]')):
+            self.assertEqual(await mesh.recognize([b"img"],solve_photo=True), [])
+
+    async def test_timeout(self):
+        import asyncio
+        from unittest.mock import patch
+        from bot import mesh_browser
+        async def slow(*args):
+            await asyncio.sleep(10)
+        with patch.object(mesh_browser, "fetch", slow):
+            with self.assertRaises(TimeoutError):
+                await mesh_browser.timed_fetch("test","",[],timeout=.01)
+
+    async def test_division(self):
+        from bot import ai
+        self.assertIn("12 : 3 = 4", await ai.solve([], "12:3"))
+        self.assertIn("12 : 3 = 4", await ai.solve([], "12/3"))
+        self.assertEqual(ai._clean_html("12 / 3 = 4, ½ + ⅓"), "12 : 3 = 4, ½ + ⅓")

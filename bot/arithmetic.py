@@ -5,12 +5,12 @@ import re
 from fractions import Fraction
 
 OPS = {ast.Add: ("+", operator.add), ast.Sub: ("−", operator.sub),
-       ast.Mult: ("×", operator.mul), ast.Div: ("÷", operator.truediv)}
+       ast.Mult: ("×", operator.mul), ast.Div: (":", operator.truediv)}
 
 
 def calculate(text: str) -> str | None:
     expr = re.sub(r"^(?:реши|вычисли|посчитай|сколько будет)\s*:?\s*", "", text.strip(), flags=re.I)
-    expr = expr.rstrip("=? ").translate(str.maketrans("−×·÷⁄,", "-**//."))
+    expr = expr.rstrip("=? ").replace(":", "/").translate(str.maketrans("−×·÷⁄,", "-**//."))
     if len(expr) > 160 or not re.fullmatch(r"[0-9 .()+*/-]+", expr):
         return None
     expr = re.sub(r"(?<![.\d])(\d+) +(\d+)/(\d+)(?![.\d])", r"(\1+\2/\3)", expr)
