@@ -85,14 +85,14 @@ async def catalogue(page, query):
 
 
 def select_cards(rows, title, subject, shots):
-    from .mesh import title_matches
+    from .mesh import title_matches, subject_name
     choices = {}
     for row in rows:
         lines = [key(x) for x in row["text"].splitlines() if x.strip()]
-        if not LINK.fullmatch(row["link"]) or not {"цдз","тест"}.intersection(lines) or (subject and key(subject) not in lines):
+        if not LINK.fullmatch(row["link"]) or not {"цдз","тест"}.intersection(lines) or (subject and subject_name(subject) not in {subject_name(x) for line in lines for x in re.split(r"[,;·]", line)}):
             continue
         grade = card_grade(lines)
-        if any(grade and x.get("grade") and grade != x["grade"] for x in shots):
+        if any((grade or x.get("required_grade")) and x.get("grade") and grade != x["grade"] for x in shots):
             continue
         # The catalogue puts highlighted fragments of a single title on separate lines.
         start = next((i+1 for i,x in enumerate(lines) if "класс" in x), 0)

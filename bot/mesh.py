@@ -49,6 +49,15 @@ def level(value, title=""):
     return ""
 
 
+def subject_name(value):
+    name = normalize(value).strip(" .«»")
+    return {"матем": "математика", "матеша": "математика", "мат": "математика",
+            "русский": "русский язык", "рус яз": "русский язык", "рус": "русский язык",
+            "английский": "английский язык", "англ": "английский язык",
+            "инфа": "информатика", "общага": "обществознание",
+            "физра": "физическая культура"}.get(name, name)
+
+
 def grade(value):
     m = re.fullmatch(r"(1[01]|[1-9])(?:\s*класс)?", str(value).strip().lower())
     return int(m[1]) if m else 0
@@ -121,7 +130,7 @@ def lookup(works, shots, *, include_title=True):
     if not candidates:
         return None
     if len(candidates) > 1:
-        return "Подходят несколько вариантов. Пришли этот скрин и ещё одно задание из работы одним альбомом."
+        return "Подходят несколько вариантов. Пришли скрины первых двух заданий одним альбомом."
     work = candidates[0]
     grade = work.get("grade")
     suffix = f" · {int(grade)} класс" if grade else ""
@@ -190,13 +199,15 @@ async def recognize(images, *, solve_photo=False, note="", history=None, diagram
 
 def compatible(tasks, grade, shots):
     work = {"tasks": [{"question": q} for q in tasks]}
-    return all((not grade or not shot.get("grade") or int(grade) == shot["grade"])
+    return all(((not grade and not shot.get("required_grade")) or not shot.get("grade") or (grade and int(grade) == shot["grade"]))
                and matches(work, shot) for shot in shots)
 
 
-async def by_title(title, subject="", shots=(), progress=None):
+async def by_title(title, subject="", school_grade=0, *, shots=(), progress=None):
     from . import mesh_browser as web
 
+    if school_grade:
+        shots = [*shots, {"title": title, "question": "", "grade": school_grade, "required_grade": True}]
     def summary(actual_grade, difficulty=""):
         info = details(shots) or {}
         info["title"] = title
@@ -208,7 +219,7 @@ async def by_title(title, subject="", shots=(), progress=None):
         try:
             works = json.loads(await asyncio.to_thread(CATALOG.read_text, encoding="utf-8-sig"))
             found = [w for w in works if title_matches(title, w["title"], shots, w.get("difficulty"))
-                     and (not subject or web.key(w.get("subject", "")) == web.key(subject))
+                     and (not subject or subject_name(w.get("subject", "")) == subject_name(subject))
                      and compatible([t["question"] for t in w["tasks"]], w.get("grade"), shots)]
             if found:
                 exact = [w for w in found if web.key(w["title"]) == web.key(title)]

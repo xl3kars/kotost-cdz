@@ -269,7 +269,7 @@ async def _handle_task(
     note: str | None = None,
     kind: str = "text",
     file_ids: list[str] | None = None,
-    work: tuple[str, str] | None = None,
+    work: tuple[str, str] | tuple[str, str, int] | None = None,
     state: FSMContext | None = None,
     shots: list[dict] | None = None,
     document_text: str = "",
@@ -567,21 +567,27 @@ async def _handle_task(
 
 
 @router.message(Command("cdz"))
-@router.message(StateFilter(None), F.text.lower() == "цдз")
+@router.message(StateFilter(None), F.text.regexp(r"(?i)^цдз(?:[ :—-]+.+)?$"))
 async def cdz_start(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state("mesh_title")
-    await message.answer("Как называется ЦДЗ? Скопируй полное название, включая уровень сложности. Отмена /cancel")
+    title = re.sub(r"(?i)^(?:/cdz(?:@\w+)?|цдз)[ :—-]*", "", message.text).strip()
+    if mesh.search_key(title) and len(title) <= 300 and "://" not in title:
+        await state.update_data(title=title)
+        await state.set_state("mesh_grade")
+        await message.answer("🎓 Для какого класса работа? Напиши число от 1 до 11.")
+        return
+    await message.answer("Как называется ЦДЗ? Пришли название без указания сложности. Отмена /cancel")
 
 
-@router.message(StateFilter("mesh_title", "mesh_subject", "mesh_screen"), Command("cancel"))
+@router.message(StateFilter("mesh_title", "mesh_grade", "mesh_subject", "mesh_screen"), Command("cancel"))
 async def cdz_cancel(message: Message, state: FSMContext):
     await state.clear()
     _extra.pop((message.from_user.id, message.chat.id), None)
     await message.answer("Поиск отменён.")
 
 
-@router.message(StateFilter("mesh_title", "mesh_subject", "mesh_screen"), F.text & ~F.text.startswith("/"))
+@router.message(StateFilter("mesh_title", "mesh_grade", "mesh_subject", "mesh_screen"), F.text & ~F.text.startswith("/"))
 async def cdz_input(message: Message, state: FSMContext, bot: Bot, db: Database, user: dict):
     value = message.text.strip()
     reply = small_talk(value)
@@ -591,19 +597,38 @@ async def cdz_input(message: Message, state: FSMContext, bot: Bot, db: Database,
     if not 1 <= len(value) <= 300 or "://" in value:
         await message.answer("Пришли текст без ссылки, до 300 символов.")
         return
-    if await state.get_state() == "mesh_screen":
-        shots = (await state.get_data())["shots"]
-        await state.clear()
-        await _handle_task(message, bot, db, user, work=(value, ""), shots=shots, kind="mesh")
-        return
-    if await state.get_state() == "mesh_title":
+    step = await state.get_state()
+    data = await state.get_data()
+    shots = data.get("shots", [])
+    if step in ("mesh_title", "mesh_screen"):
+        if not mesh.search_key(value):
+            await message.answer("Пришли название работы без ссылки.")
+            return
         await state.update_data(title=value)
-        await state.set_state("mesh_subject")
-        await message.answer("Какой предмет? Например, Информатика.")
+        known = (mesh.details(shots) or {}).get("grade")
+        if not known:
+            await state.set_state("mesh_grade")
+            await message.answer("🎓 Для какого класса работа? Напиши число от 1 до 11.")
+            return
+        school_grade = known
+    elif step == "mesh_grade":
+        school_grade = mesh.grade(value)
+        if not school_grade:
+            await message.answer("Укажи класс от 1 до 11. Например, 7 класс.")
+            return
+    else:
+        subject = mesh.subject_name(value)
+        if not re.search(r"[а-яa-z]{2}", subject) or len(subject) > 80:
+            await message.answer("Напиши название предмета, например «Математика».")
+            return
+        await state.clear()
+        await _handle_task(message, bot, db, user, kind="mesh", shots=shots,
+                           work=(data["title"], subject, data["school_grade"]))
         return
-    title = (await state.get_data())["title"]
-    await state.clear()
-    await _handle_task(message, bot, db, user, images=[], note="", kind="mesh", work=(title, value))
+    await state.update_data(school_grade=school_grade)
+    await state.set_state("mesh_subject")
+    await message.answer(f"📚 {school_grade} класс. Какой предмет? Например, «Информатика».")
+
 
 
 @router.message(CommandStart())
@@ -694,7 +719,7 @@ async def cb_menu_plans(call: CallbackQuery, db: Database, user: dict) -> None:
     )
 
 
-@router.message(StateFilter(None, "mesh_screen", "mesh_subject", "mesh_title"), F.photo | F.document)
+@router.message(StateFilter(None, "mesh_screen", "mesh_grade", "mesh_subject", "mesh_title"), F.photo | F.document)
 async def on_task_media(
     message: Message,
     state: FSMContext,

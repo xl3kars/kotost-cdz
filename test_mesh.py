@@ -38,8 +38,20 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
         state.get_state.return_value = "mesh_screen"
         state.get_data.return_value = {"shots": shots}
         with patch.object(user, "_handle_task", new=AsyncMock()) as handler:
-            await user.cdz_input(SimpleNamespace(text="Объём информации"), state, None, None, {})
-            self.assertEqual(handler.await_args.kwargs["work"], ("Объём информации", ""))
+            async def send(value):
+                await user.cdz_input(SimpleNamespace(text=value, answer=AsyncMock()), state, None, None, {})
+            await send("Объём информации")
+            state.set_state.assert_awaited_with("mesh_grade")
+            state.get_state.return_value = "mesh_grade"
+            state.get_data.return_value.update(title="Объём информации")
+            await send("12")
+            handler.assert_not_awaited()
+            await send("7 класс")
+            state.set_state.assert_awaited_with("mesh_subject")
+            state.get_state.return_value = "mesh_subject"
+            state.get_data.return_value.update(school_grade=7)
+            await send("инфа")
+            self.assertEqual(handler.await_args.kwargs["work"], ("Объём информации", "информатика", 7))
             self.assertEqual(handler.await_args.kwargs["shots"], shots)
 
     async def test_recognized_title(self):
@@ -115,3 +127,17 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("12 : 3 = 4", await ai.solve([], "12:3"))
         self.assertIn("12 : 3 = 4", await ai.solve([], "12/3"))
         self.assertEqual(ai._clean_html("12 / 3 = 4, ½ + ⅓"), "12 : 3 = 4, ½ + ⅓")
+
+class GradeSearch(unittest.IsolatedAsyncioTestCase):
+    async def test_same_title(self):
+        import json
+        from bot import mesh
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as folder, patch.object(mesh, "CATALOG", Path(folder)/"catalog.json"):
+            works = [dict(title="Дроби. Задания базовой сложности", subject=sub, grade=g,
+                          tasks=[dict(question="Пример", answer=str(i))])
+                     for i,(sub,g) in enumerate([("Математика", 6), ("Физика", 7), ("Математика", None), ("Математика", 7)])]
+            mesh.CATALOG.write_text(json.dumps(works), encoding="utf8")
+            self.assertIn("Ответ</b> — 3", await mesh.by_title("Дроби", "матем", 7))
