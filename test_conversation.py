@@ -51,3 +51,21 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         msg.answer.assert_awaited_once()
         state.clear.assert_not_called()
         state.update_data.assert_not_called()
+
+    async def test_examples_after_hello(self):
+        note = "привет, дай мне примеров для 7 класса одночлен"
+        intro = "Привет! С удовольствием помогу, держи несколько понятных примеров одночленов для 7 класса."
+        with patch.object(ai, "_call_model", AsyncMock(side_effect=[
+            "CHAT_ONLY\n"+intro, "1) 3x\n2) −5ab\n3) 2y²"
+        ])) as model:
+            result = await ai.solve([], note, allow_chat=True)
+            self.assertIn("−5ab", result)
+            self.assertNotIsInstance(result, ai.ChatReply)
+            self.assertEqual(model.await_count, 2)
+            self.assertNotEqual(model.await_args.kwargs["mode"], "message")
+
+    async def test_no_empty_promise(self):
+        with patch.object(ai, "_call_model", AsyncMock(return_value="Вот несколько примеров:")):
+            with self.assertRaises(ai.AIError):
+                await ai.solve([], "Дай примеры по физике", allow_chat=True)
+        self.assertFalse(ai._intro_only("Вот примеры: лес, поле, река."))

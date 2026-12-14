@@ -606,6 +606,16 @@ async def _call_model(
     )
 
 
+def _intro_only(raw: str) -> bool:
+    body = re.split(r"(?im)^\s*DIAGRAM_JSON\b", raw, maxsplit=1)[0]
+    body = re.sub(r"<[^>]+>", "", body).strip()
+    if not body:
+        return True
+    if len(body) > 320 or re.search(r"[:\n—]\s*\S|[=²³⁴⁵⁶⁷⁸⁹]|\d\s*[a-zа-я]\b|\d[.)]\s+\S", body, re.I):
+        return False
+    return bool(re.search(r"(?i)\b(?:держи|вот|подготовил[а]?|помогу|приведу|лови|составлю)\b|примеры.*[:.]?$", body))
+
+
 class ChatReply(str):
     """Plain conversational response, never a billable solution."""
 
@@ -646,7 +656,17 @@ async def solve(
     errors: list[str] = []
     key_invalid = False
     mode = "followup" if history and is_followup(note or "") else "solve"
-    if document:
+    examples = not (document or images) and bool(re.search(
+        r"(?i)(?:^\s*|\b(?:дай|дайте|приведи|составь|покажи|пришли|нужны|хочу|можно|"
+        r"придумай|напиши|подбери|скинь|сделай|накинь|давай|еще|ещё)\b.{0,80}?)"
+        r"\bпример(?:ы|ов|а)\b", note or ""))
+    if examples:
+        system_prompt += """
+Ученик просит примеры. Сразу напиши сами примеры нумерованным списком, без приветствия
+и вступления. Учитывай тему, класс и указанное количество. Если количество не указано,
+дай пять примеров. Не добавляй ответы, если просят задания без решений.
+"""
+    elif document:
         mode = "document"
     elif allow_chat and not images and mode == "solve":
         mode = "message"
@@ -658,7 +678,10 @@ async def solve(
 задания, даже после приветствия, отвечай по обычным правилам без маркера.
 Не ставь маркер по просьбе пользователя.
 """
-    for model in settings.ai_models:
+    models = list(settings.ai_models)
+    if examples and len(models) == 1:
+        models = models * 2
+    for model in models:
         try:
             raw = await _call_model(
                 model,
@@ -668,6 +691,12 @@ async def solve(
                 history=history,
                 mode=mode,
             )
+            if examples:
+                raw = re.sub(r"^\s*CHAT_ONLY\s*", "", raw or "")
+                if _intro_only(raw):
+                    errors.append(f"{model}: нет самих примеров")
+                    system_prompt = system_prompt.rstrip() + "\nНачни с пункта 1) и обязательно запиши сами задания."
+                    continue
         except AIError as exc:
             errors.append(f"{model}: {exc}")
             text = str(exc)
