@@ -1,0 +1,17 @@
+services:
+  kotost:
+    build: .
+    container_name: kotost-cdz
+    restart: always
+    env_file:
+      - .env
+    environment:
+      TZ: Europe/Moscow
+    volumes:
+      - ./data:/home/user/app/data
+      - ./logs:/home/user/app/logs
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
