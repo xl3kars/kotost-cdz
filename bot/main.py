@@ -13,7 +13,7 @@ from aiogram.exceptions import TelegramConflictError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, ErrorEvent
 
-from . import backup as backup_mod
+from . import ai, backup as backup_mod
 from .changelog import ReleaseNotice, changelog
 from .config import settings
 from .db import Database
@@ -162,6 +162,7 @@ async def main() -> None:
             await backup_mod.upload(db)
         if runner is not None:
             await runner.cleanup()
+        await ai.close_client()
         await db.close()
         await bot.session.close()
 

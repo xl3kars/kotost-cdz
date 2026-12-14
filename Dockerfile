@@ -4,11 +4,14 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     TZ=Europe/Moscow \
+    MESH_BROWSER=1 \
+    MESH_CHROMIUM=/usr/bin/chromium \
     PORT=10000 \
     HOME=/home/user
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata chromium fonts-dejavu-core \
+    && test -x /usr/bin/chromium \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 1000 user

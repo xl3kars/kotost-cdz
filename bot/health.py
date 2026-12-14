@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import logging
+import os
 from aiohttp import web
 
 log = logging.getLogger(__name__)
 
 
 async def _health(request: web.Request) -> web.Response:
-    return web.Response(text="КотостьЦДЗ: OK", content_type="text/plain")
+    return web.Response(text="КотостьЦДЗ: OK", content_type="text/plain",
+                        headers={"X-Release": os.getenv("RENDER_GIT_COMMIT", "local")[:12]})
 
 
 async def start_health_server(port: int) -> web.AppRunner:

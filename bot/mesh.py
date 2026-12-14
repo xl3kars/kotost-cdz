@@ -120,11 +120,24 @@ def lookup(works, shots, *, include_title=True):
     return "\n\n".join(lines)
 
 
-async def recognize(images):
+async def recognize(images, *, solve_photo=False, note="", history=None):
+    """Return МЭШ metadata, or the formatted solution of an ordinary photo."""
+    system, request = OCR, "Распознай задания."
+    if solve_photo:
+        system = ai.SYSTEM_PROMPT + "\n\n" + OCR.replace(
+            "Распознай только скриншоты ЦДЗ МЭШ.",
+            "Сначала определи тип текущего фото. Только для скриншотов ЦДЗ МЭШ действуют следующие правила распознавания.",
+        ).replace("верни [].", "сразу реши задание по общим правилам, начни с SOLUTION и новой строки. В этом случае JSON не нужен.")
+        request = "Для МЭШ верни JSON-массив, для остальных фото — SOLUTION и решение.\n" + (note or "")
+
     for model in ai.settings.ai_models:
         try:
-            raw = await ai._call_model(model, images, "Распознай задания.",
-                                       system_prompt=OCR, mode="mesh")
+            raw = await ai._call_model(model, images, request, system_prompt=system,
+                                       history=history, mode="mesh")
+            if solve_photo and raw.lstrip().startswith("SOLUTION"):
+                return ai._clean_html(raw.lstrip()[8:].lstrip(": \n")) or []
+            if solve_photo and not raw.lstrip().startswith(("[", "```")):
+                return []
             shots = json.loads(raw.strip().removeprefix("```json").removesuffix("```"))
             if shots == []:
                 return []

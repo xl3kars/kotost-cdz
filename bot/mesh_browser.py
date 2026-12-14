@@ -1,4 +1,4 @@
-"""Optional local Edge integration for the visible МЭШ catalogue."""
+"""Browser integration for the visible МЭШ catalogue."""
 import asyncio
 import os
 import re
@@ -19,6 +19,19 @@ def url(title):
 async def browser(visible=False):
     from playwright.async_api import async_playwright
     async with async_playwright() as pw:
+        executable = os.getenv("MESH_CHROMIUM")
+        if executable:
+            # Server searches only public materials in an ephemeral context.
+            instance = await pw.chromium.launch(executable_path=executable, headless=True)
+            try:
+                page = await instance.new_page(locale="ru-RU")
+                await page.route("**/*", lambda route: route.abort()
+                                 if route.request.resource_type in {"image", "media", "font"}
+                                 else route.continue_())
+                yield page
+            finally:
+                await instance.close()
+            return
         ctx = await pw.chromium.launch_persistent_context(
             str(PROFILE), channel="msedge", headless=not visible)
         try:

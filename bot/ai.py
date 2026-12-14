@@ -530,6 +530,16 @@ async def _gemini(
     return text
 
 
+_client: httpx.AsyncClient | None = None
+
+
+async def close_client():
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+
+
 async def _call_model(
     model: str,
     images: list[bytes],
@@ -539,22 +549,16 @@ async def _call_model(
     history: list[dict] | None = None,
     mode: str = "solve",
 ) -> str:
-    proxy = system_proxy()
-    kwargs: dict = {"timeout": httpx.Timeout(settings.ai_timeout_sec, connect=15.0)}
-    if proxy:
-        kwargs["proxy"] = proxy
-    async with httpx.AsyncClient(**kwargs) as client:
-        if settings.ai_provider == "gemini":
-            return await _gemini(
-                client,
-                model,
-                images,
-                note,
-                system_prompt=system_prompt,
-                history=history,
-                mode=mode,
-            )
-        return await _openai_compatible(
+    global _client
+    if _client is None:
+        proxy = system_proxy()
+        kwargs: dict = {"timeout": httpx.Timeout(settings.ai_timeout_sec, connect=15.0)}
+        if proxy:
+            kwargs["proxy"] = proxy
+        _client = httpx.AsyncClient(**kwargs, limits=httpx.Limits(keepalive_expiry=45))
+    client = _client
+    if settings.ai_provider == "gemini":
+        return await _gemini(
             client,
             model,
             images,
@@ -563,6 +567,15 @@ async def _call_model(
             history=history,
             mode=mode,
         )
+    return await _openai_compatible(
+        client,
+        model,
+        images,
+        note,
+        system_prompt=system_prompt,
+        history=history,
+        mode=mode,
+    )
 
 
 async def solve(

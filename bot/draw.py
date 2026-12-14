@@ -603,7 +603,7 @@ def _render_diagram(spec: dict) -> bytes:
     data = buffer.getvalue()
     if len(data) < 1000:
         raise ValueError("не удалось отрисовать чертёж")
-    return data
+    return _marked_png(data)
 
 
 # ---------------------------------------------------------------------------
@@ -629,6 +629,34 @@ def _font_file(bold: bool = True) -> str | None:
         if Path(candidate).exists():
             return candidate
     return None
+
+
+def _tile_marks(image, text=WATERMARK, opacity=32):
+    """Repeat the handle across the interior as well as the edges."""
+    from PIL import Image, ImageDraw
+
+    size = max(12, min(44, image.width // 43))
+    font = _font(size, bold=True)
+    tile = Image.new("RGBA", (int(font.getlength(text)) + size, size * 2))
+    ImageDraw.Draw(tile).text(
+        (tile.width // 2, size), text, font=font, anchor="mm",
+        fill=(26, 54, 91, opacity), stroke_width=1, stroke_fill=(255, 255, 255, opacity),
+    )
+    tile = tile.rotate(23, expand=True, resample=Image.Resampling.BICUBIC)
+    dx, dy = tile.width + size * 3, min(size * 7, max(tile.height, image.height // 3))
+    for row, y in enumerate(range((image.height % dy) // 2, image.height + dy // 2, dy)):
+        offset = (image.width - tile.width) // 2 + (row % 2) * dx // 2
+        for x in range(offset % dx - dx, image.width, dx):
+            image.paste(tile, (x, y - tile.height // 2), tile)
+
+
+def _marked_png(data):
+    from PIL import Image
+    image = Image.open(io.BytesIO(data)).convert("RGB")
+    _tile_marks(image)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
 
 
 def watermark_image(data: bytes, text: str = WATERMARK) -> bytes:
@@ -679,6 +707,7 @@ def watermark_image(data: bytes, text: str = WATERMARK) -> bytes:
         fill=(255, 255, 255, 235),
     )
     image = Image.alpha_composite(image, overlay).convert("RGB")
+    _tile_marks(image, text, 66)
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
@@ -777,10 +806,60 @@ _WORD_RE = re.compile(rf"{_STACK}|\s+|(?:(?!{_STACK})\S)+")
 
 def stack_fractions(text: str) -> str:
     from .ai import VULGAR_FRACTIONS
+    if "://" in text:
+        parts = re.split(r"(<[^>]*://[^>]*>|\w+://[^\s<>]*)", text)
+        return "".join(part if "://" in part else stack_fractions(part) for part in parts)
+    digits = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
+    text = re.sub(
+        r"([⁰¹²³⁴⁵⁶⁷⁸⁹]+|[0-9]+) *[/⁄∕] *([₀₁₂₃₄₅₆₇₈₉]+)",
+        lambda m: " " * int(bool(m.start() and text[m.start()-1].isdecimal()))
+        + m[1].translate(digits) + "⁄" + m[2].translate(digits), text,
+    )
+    text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?= *[/⁄∕] *[0-9])", lambda m: (" " if m.start() and text[m.start()-1].isdecimal() else "") + m[0].translate(digits), text)
+    text = re.sub(r"(?<=[\dA-Za-z)]) *[⁄∕/] *(?=[(\dA-Za-z])", "⁄", text)
     for ratio, symbol in VULGAR_FRACTIONS.items():
         text = re.sub(rf"(?<=\d){symbol}", " " + symbol, text)
         text = text.replace(symbol, ratio.replace("/", "⁄"))
     return text
+
+
+def telegram_fractions(answer: str) -> str:
+    """Use fixed-width rows for fractions in Telegram text and captions."""
+    from .utils.messages import strip_html
+
+    result = []
+    for line in answer.split("\n"):
+        plain = stack_fractions(strip_html(line))
+        if not re.search(_STACK, plain) or "://" in plain:
+            result.append(line)
+            continue
+        prefix = re.match(r"^(.+?[:：])\s*", plain)
+        if prefix and "⁄" not in prefix[0]:
+            result.append(html.escape(prefix[1]))
+            plain = plain[prefix.end():]
+        rows = ["", "", ""]
+
+        def flush():
+            block = "\n".join(row.rstrip() for row in rows if row.strip())
+            if block:
+                result.append("<pre>" + html.escape(block) + "</pre>")
+            rows[:] = ["", "", ""]
+
+        for token in _WORD_RE.findall(plain):
+            if re.fullmatch(_STACK, token):
+                top, bottom = token.split("⁄")
+                width = max(3, len(top), len(bottom))
+                cells = (top.center(width), "─" * width, bottom.center(width))
+            else:
+                cells = (" " * len(token), token, " " * len(token))
+            if len(rows[1]) + len(cells[1]) > 30:
+                flush()
+            if token.isspace() and not rows[1]:
+                continue
+            for i, cell in enumerate(cells):
+                rows[i] += cell
+        flush()
+    return "\n".join(result)
 
 
 def _width(token, font):
@@ -994,5 +1073,6 @@ def render_solution_card(
     draw.text((width - pad - wm_w, height - 56), WATERMARK, font=wm_font, fill="#94a3b8")
 
     out = io.BytesIO()
-    canvas.save(out, format="PNG", optimize=True)
+    _tile_marks(canvas)
+    canvas.save(out, format="PNG", compress_level=2)
     return out.getvalue()
