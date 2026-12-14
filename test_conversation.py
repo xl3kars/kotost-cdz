@@ -10,7 +10,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
     async def test_greetings_skip_billing_and_image(self):
         message, db = AsyncMock(), AsyncMock()
         with patch.object(user, "_handle_task", AsyncMock()) as task:
-            for text in ("привет", "Привет, как дела?", "Как у тебя дела?", "👋", "ку",
+            for text in ("привет", "Привет, как дела?", "Что делаешь?", "Привет, как дела, что делаешь?", "Чё делаешь бро?", "Как у тебя дела?", "👋", "ку",
                          "ПРИВЕТ!!! 😺", "Доброе утро!", "Спасибо большое", "пока"):
                 message.text = text
                 message.answer.reset_mock()

@@ -9,7 +9,7 @@ from .config import settings
 
 DAY_TZ = timezone(timedelta(hours=settings.day_tz_offset))
 
-# One-time grant starts on migration, regardless of earlier lifetime solves.
+# Daily Free quota and purchased Stars credit are independent.
 TOPUPS = {100: 50, 300: 100}
 
 SCHEMA = """
@@ -65,7 +65,6 @@ CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
 
 CREATE TABLE IF NOT EXISTS wallets (
     user_id INTEGER PRIMARY KEY,
-    free_left INTEGER NOT NULL DEFAULT 100 CHECK(free_left BETWEEN 0 AND 100),
     balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0)
 );
 INSERT OR IGNORE INTO wallets(user_id) SELECT id FROM users;
@@ -89,8 +88,10 @@ CREATE TABLE IF NOT EXISTS billed_requests (
     created_at TEXT NOT NULL,
     PRIMARY KEY (user_id, chat_id, message_id)
 );
-CREATE TRIGGER IF NOT EXISTS debit_wallet AFTER INSERT ON billed_requests BEGIN
-    UPDATE wallets SET free_left=free_left-(1-NEW.paid), balance=balance-NEW.paid
+CREATE INDEX IF NOT EXISTS daily_free_requests ON billed_requests(user_id,paid,created_at);
+DROP TRIGGER IF EXISTS debit_wallet;
+CREATE TRIGGER debit_wallet AFTER INSERT ON billed_requests WHEN NEW.paid=1 BEGIN
+    UPDATE wallets SET balance=balance-1
     WHERE user_id=NEW.user_id;
 END;
 """
@@ -164,10 +165,6 @@ class Database:
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.executescript(SCHEMA)
         await self.conn.execute(
-            "INSERT OR IGNORE INTO settings(key, value) VALUES('free_daily_limit', ?)",
-            (str(settings.free_daily_limit),),
-        )
-        await self.conn.execute(
             "INSERT OR IGNORE INTO settings(key, value) VALUES('mega_daily_limit', ?)",
             (str(settings.mega_daily_limit),),
         )
@@ -223,11 +220,7 @@ class Database:
         )
 
     async def free_limit(self) -> int:
-        raw = await self.get_setting("free_daily_limit")
-        try:
-            return int(raw) if raw is not None else settings.free_daily_limit
-        except ValueError:
-            return settings.free_daily_limit
+        return 20
 
     async def mega_limit(self) -> int:
         raw = await self.get_setting("mega_daily_limit")
@@ -240,18 +233,21 @@ class Database:
 
     async def get_user(self, user_id: int) -> dict | None:
         return await self._fetchone(
-            "SELECT u.*,w.free_left,w.balance FROM users u JOIN wallets w ON u.id=w.user_id WHERE u.id=?",
-            (int(user_id),),
+            "SELECT u.*,w.balance,MAX(0,20-(SELECT COUNT(*) FROM billed_requests "
+            "WHERE user_id=u.id AND paid=0 AND created_at>=?)) AS free_left "
+            "FROM users u JOIN wallets w ON u.id=w.user_id WHERE u.id=?",
+            (day_start_iso(), int(user_id)),
         )
 
-    async def debit_request(self, uid: int, chat_id: int, message_id: int) -> bool:
-        """Charge a delivered answer once, exhausting the gift before paid credit."""
+    async def debit_request(self, uid: int, chat_id: int, message_id: int, *, approved=False) -> bool:
+        """Recheck the daily quota atomically, including answers crossing midnight."""
         cur = await self._conn().execute(
             "INSERT INTO billed_requests(user_id,chat_id,message_id,paid,created_at) "
-            "SELECT user_id,?,?,free_left=0,? FROM wallets "
-            "WHERE user_id=? AND (free_left>0 OR balance>0) "
+            "SELECT user_id,?,?,paid,? FROM (SELECT user_id,balance, "
+            "(SELECT COUNT(*) FROM billed_requests WHERE user_id=? AND paid=0 AND created_at>=?)>=20 AS paid "
+            "FROM wallets WHERE user_id=?) WHERE paid=0 OR (? AND balance>0) "
             "ON CONFLICT(user_id,chat_id,message_id) DO NOTHING",
-            (chat_id, message_id, iso(utcnow()), uid),
+            (chat_id, message_id, iso(utcnow()), uid, day_start_iso(), uid, approved),
         )
         self.revision += cur.rowcount
         return cur.rowcount == 1

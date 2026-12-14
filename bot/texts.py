@@ -23,7 +23,7 @@ def mega_status(user: dict) -> str:
         return f"💎 Mega до <b>{fmt_dt(user['sub_until'])}</b>"
     if user.get("sub_plan") == "mega":
         return "⌛️ Mega истекла"
-    return "Оплата за запрос"
+    return "🆓 Free"
 
 
 def mega_until_text(user: dict) -> str:
@@ -50,8 +50,8 @@ def start_text(name: str) -> str:
         "📷 Пришли фото, скрин ЦДЗ или условие текстом.\n"
         "📎 Целую работу можно отправить в PDF или DOCX.\n"
         "📐 Для геометрии добавлю чертёж.\n\n"
-        "🎁 <b>Первые 100 запросов бесплатно</b>\n"
-        "Затем 1 ₽ за ответ с баланса бота.\n\n"
+        "🎁 <b>Free · 20 бесплатных запросов каждый день</b>\n"
+        "Дополнительно — 1 ₽ за ответ по желанию.\n\n"
         "/cdz — найти ЦДЗ   ·   /changelog — что нового"
     )
 
@@ -65,25 +65,25 @@ def help_text(free_limit: int) -> str:
         "📎 PDF до 10 страниц или DOCX отправь отдельным файлом до 15 МБ.\n\n"
         "💬 Можно попросить объяснить шаг или решить другим способом. "
         "Это отдельный запрос. Альбом или файл считается одним запросом.\n\n"
-        "🎁 100 бесплатных запросов на аккаунт. Затем 1 ₽ за ответ. "
+        "🎁 Free · 20 бесплатных запросов в день. Дополнительный ответ — 1 ₽ по подтверждению. "
         "Меню и ошибки не расходуют баланс.\n"
         "/balance — баланс   ·   /paysupport — помощь с оплатой"
     )
 
 
 def wallet_summary(user: dict) -> str:
-    remaining = user.get("free_left", 100)
+    remaining = user.get("free_left", 20)
     if user["id"] in settings.admin_ids:
         rate = "🛠 Администратор · без списаний"
     elif has_mega(user):
         rate = f"{mega_status(user)} · без списаний"
     elif remaining:
-        rate = "Сначала расходуются бесплатные запросы."
+        rate = "Free обновляется в 00:00 по Москве."
     else:
-        rate = "Стоимость ответа — 1 ₽."
+        rate = "Можно подождать до завтра или оплатить ответ за 1 ₽."
     return (
         f"💰 Баланс  <b>{user.get('balance', 0)} ₽</b>\n"
-        f"🎁 Бесплатно осталось  <b>{remaining} из 100</b>\n"
+        f"🆓 Free сегодня  <b>{remaining} из 20 осталось</b>\n"
         f"{rate}"
     )
 
@@ -95,7 +95,7 @@ def wallet_text(user: dict) -> str:
         "100 ₽  ·  50 ⭐  ·  100 запросов\n"
         "300 ₽  ·  100 ⭐  ·  300 запросов\n"
         "Для 300 запросов экономия составит 50 ⭐.\n\n"
-        "После первых 100 бесплатных запросов каждый ответ стоит 1 ₽. "
+        "После 20 бесплатных запросов за день можно оплатить дополнительный ответ за 1 ₽. "
         "Это внутренний баланс бота, вывести его нельзя. "
         "Оплата разовая, без автосписаний звёзд.\n\n"
         "Помощь с оплатой /paysupport"
@@ -115,12 +115,12 @@ def profile_text(user: dict, used: int, free_limit: int) -> str:
 def sub_text(user: dict, free_limit: int, mega_limit: int) -> str:
     limit = f"{mega_limit} запросов в день" if mega_limit else "без дневного лимита"
     return (
-        "💎 <b>КотостьЦДЗ Mega</b>\n\n"
+        "🐾 <b>Подписки КотостьЦДЗ</b>\n\n"
         f"Сейчас  {mega_status(user)}\n\n"
-        f"С Mega можно решать задания {limit}. Бесплатные запросы и баланс сохраняются.\n\n"
+        f"🆓 <b>Free</b> · 20 запросов в день, обновление в 00:00 по Москве.\n\n💎 <b>Mega</b> · задания {limit}. Бесплатные запросы и баланс сохраняются.\n\n"
         f"90 дней  ·  <b>{settings.mega_stars_90} ⭐</b>\n"
         f"Навсегда  ·  <b>{settings.mega_stars_forever} ⭐</b>\n\n"
-        "Можно и без подписки. Первые 100 запросов бесплатны, затем 1 ₽ за ответ."
+        "💰 Баланс дополняет Free. После лимита можно оплатить один ответ за 1 ₽."
     )
 
 
@@ -159,12 +159,12 @@ def stats_text(stats: dict, free_limit: int, mega_limit: int | None = None) -> s
     mega_limit_line = ""
     if mega_limit is not None:
         mega_limit_line = (
-            f"🎁 100 бесплатных запросов на аккаунт\n"
+            f"🎁 Free · 20 бесплатных запросов в день\n"
             f"⚙️ Лимит Mega: <b>{limit_value_text(mega_limit)}</b> в день\n"
         )
     else:
         mega_limit_line = (
-            f"🎁 100 бесплатных запросов на аккаунт\n"
+            f"🎁 Free · 20 бесплатных запросов в день\n"
         )
     return (
         "📊 <b>Статистика</b>\n\n"

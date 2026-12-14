@@ -11,7 +11,7 @@ def main_menu(is_admin: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="👤 Мой профиль", callback_data="menu:profile")
     kb.button(text="💰 Баланс", callback_data="menu:wallet")
-    kb.button(text="💎 Mega", callback_data="menu:sub")
+    kb.button(text="🆓 Free · 💎 Mega", callback_data="menu:sub")
     kb.button(text="💡 Как пользоваться", callback_data="menu:help")
     if is_admin:
         kb.button(text="🛠 Админ-панель", callback_data="adm:home")
@@ -22,9 +22,20 @@ def main_menu(is_admin: bool) -> InlineKeyboardMarkup:
 def profile_menu() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="⭐ Пополнить баланс", callback_data="menu:wallet")
-    kb.button(text="💎 Mega", callback_data="menu:sub")
+    kb.button(text="🆓 Free · 💎 Mega", callback_data="menu:sub")
     kb.button(text="🏠 В меню", callback_data="menu:home")
     kb.adjust(1, 2)
+    return kb.as_markup()
+
+
+def free_limit_menu(uid: int, balance: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    if balance > 0:
+        kb.button(text="Оплатить следующий ответ · 1 ₽", callback_data=f"extra:yes:{uid}")
+    kb.button(text="💰 Баланс", callback_data="menu:wallet")
+    kb.button(text="💎 Mega", callback_data="menu:sub")
+    kb.button(text="Подожду до завтра", callback_data=f"extra:no:{uid}")
+    kb.adjust(*([1, 2, 1] if balance else [2, 1]))
     return kb.as_markup()
 
 
