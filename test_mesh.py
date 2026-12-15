@@ -34,25 +34,10 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
             shots = await mesh.recognize([b"image"])
         self.assertTrue(mesh.compatible(["4 байта в биты"], 7, shots))
         self.assertFalse(mesh.compatible(["8 байт в биты"], 7, shots))
-        state = AsyncMock()
-        state.get_state.return_value = "mesh_screen"
-        state.get_data.return_value = {"shots": shots}
-        with patch.object(user, "_handle_task", new=AsyncMock()) as handler:
-            async def send(value):
-                await user.cdz_input(SimpleNamespace(text=value, answer=AsyncMock()), state, None, None, {})
-            await send("Объём информации")
-            state.set_state.assert_awaited_with("mesh_grade")
-            state.get_state.return_value = "mesh_grade"
-            state.get_data.return_value.update(title="Объём информации")
-            await send("12")
-            handler.assert_not_awaited()
-            await send("7 класс")
-            state.set_state.assert_awaited_with("mesh_subject")
-            state.get_state.return_value = "mesh_subject"
-            state.get_data.return_value.update(school_grade=7)
-            await send("инфа")
-            self.assertEqual(handler.await_args.kwargs["work"], ("Объём информации", "информатика", 7))
-            self.assertEqual(handler.await_args.kwargs["shots"], shots)
+        state, msg = AsyncMock(), AsyncMock()
+        await user.cdz_start(msg, state)
+        state.set_state.assert_not_awaited()
+        self.assertIn("скрин", msg.answer.await_args.args[0])
 
     async def test_recognized_title(self):
         from unittest.mock import patch, AsyncMock
@@ -60,7 +45,7 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
         from bot.handlers import user
         raw = '[{"marker":"МЭШ","title":"Дроби. Задания повышенной сложности","grade":"6 класс","question":"1/2 + 1/4"}]'
         state, db, message = AsyncMock(), AsyncMock(), AsyncMock()
-        db.get_user.return_value = {"free_left": 100, "balance": 0}
+        db.get_user.return_value = {"free_left": 100, "text_only": 1}
         db.usage_today.return_value = 0
         db.free_limit.return_value = 10
         with patch.object(mesh.ai, "_call_model", AsyncMock(return_value=raw)), \
@@ -70,10 +55,19 @@ class ScreenTest(unittest.IsolatedAsyncioTestCase):
             await user._handle_task(message, AsyncMock(), db, {"id": 324561}, images=[b"img"],
                                     state=state, kind="photo")
             state.set_state.assert_not_awaited()
-            self.assertEqual(search.await_args.args[0], "Дроби. Задания повышенной сложности")
-            self.assertIn("Класс: 6 · Сложность: повышенная", send.await_args.args[2])
-            self.assertFalse(mesh.title_matches("Дроби", "Дроби. Задания базовой сложности",
-                                                search.await_args.kwargs["shots"]))
+            search.assert_not_awaited()
+            self.assertEqual(send.await_args.args[2], "3/4")
+            self.assertIn("вижу ЦДЗ", message.answer.return_value.edit_text.await_args.args[0])
+
+    async def test_title_without_question(self):
+        from unittest.mock import patch, AsyncMock
+        from bot.handlers import user
+        db, msg = AsyncMock(), AsyncMock()
+        db.get_user.return_value = {"free_left": 10}
+        with patch.object(user.mesh, "recognize", AsyncMock(return_value=[{"title":"Тест"}])):
+            await user._handle_task(msg, AsyncMock(), db, {"id": 321444}, images=[b"img"], kind="photo")
+        db.debit_request.assert_not_awaited()
+        self.assertIn("условия", msg.answer.return_value.edit_text.await_args.args[0])
 
     def test_estimates_and_album_conflicts(self):
         from bot import mesh

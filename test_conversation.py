@@ -44,12 +44,14 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             render.assert_not_called()
             db.debit_request.assert_not_called()
 
-    async def test_chat_during_title_prompt(self):
+    async def test_chat_after_cdz_help(self):
         msg, state = AsyncMock(), AsyncMock()
         msg.text = "Привет!"
-        await user.cdz_input(msg, state, AsyncMock(), AsyncMock(), {})
+        await user.cdz_start(msg, state)
+        msg.answer.reset_mock()
+        await user.on_task_text(msg, AsyncMock(), AsyncMock(), {})
         msg.answer.assert_awaited_once()
-        state.clear.assert_not_called()
+        state.clear.assert_awaited_once()
         state.update_data.assert_not_called()
 
     async def test_examples_after_hello(self):
