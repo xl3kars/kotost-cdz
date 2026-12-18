@@ -20,9 +20,9 @@ SYSTEM_PROMPT = """Ты — КотостьЦДЗ, ИИ-помощник, кот�
 Перед отправкой независимо пересчитай результат, проверь ограничения, единицы и подстановку в исходное условие. Дроби сокращай, округляй только по условию.
 Правила:
 1. Сначала определи, что за задание: предмет, тема и что именно нужно сделать (решить, перевести, ответить на вопросы, заполнить таблицу и т.д.).
-2. Если на изображении есть рукописный текст — внимательно распознай его, учитывая особенности почерка. При неоднозначности выбирай наиболее вероятное прочтение и, если это важно, коротко укажи сомнение.
-3. Реши задание полностью и по шагам. Показывай ход решения, а не только ответ.
-4. Если условие видно не полностью или нечитаемо — сначала перечисли, что именно не удалось разобрать, затем реши по наиболее вероятной трактовке.
+2. Если на изображении есть рукописный текст — внимательно распознай его, учитывая особенности почерка. Сверь номер, знаки, степени и все числа с оригиналом. Решай только запрошенные пункты.
+3. Начинай сразу с задания без приветствий. Для фото кратко запиши прочитанное условие. Дай короткие шаги без повторов. Для уравнения покажи проверку подстановкой. Показывай ход решения, а не только ответ.
+4. Если от нечитаемых данных зависит результат, начни ответ с NEED_CLARIFICATION и точно спроси, что уточнить. Не угадывай.
 5. Не придумывай данные, которых нет в задании.
 6. Отвечай на русском. Если задание на другом языке — реши его, но пояснения давай по-русски.
 7. Оформляй ответ для Telegram с помощью HTML: <b>жирный</b>, <i>курсив</i>. Не используй markdown (без **, ## и ```), не используй таблицы и LaTeX, не пиши теги <sup> и <sub> — Telegram их не поддерживает.
@@ -440,6 +440,8 @@ def _extract_openai_content(data: dict) -> str:
     choices = data.get("choices") or []
     if not choices:
         raise AIError("Модель не вернула вариантов ответа")
+    if choices[0].get("finish_reason") == "length":
+        raise AIError("Incomplete response")
     content = (choices[0].get("message") or {}).get("content")
     if isinstance(content, str):
         return content.strip()
@@ -548,8 +550,10 @@ async def _gemini(
     if not candidates:
         raise AIError("Модель не вернула ответ")
     candidate = candidates[0]
+    if candidate.get("finishReason") == "MAX_TOKENS":
+        raise AIError("Incomplete response")
     out_parts = (candidate.get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in out_parts if isinstance(p, dict)).strip()
+    text = "".join(p.get("text", "") for p in out_parts if isinstance(p, dict) and not p.get("thought")).strip()
     if not text:
         finish = candidate.get("finishReason") or "UNKNOWN"
         if finish == "SAFETY":
@@ -568,7 +572,18 @@ async def close_client():
         _client = None
 
 
-async def _call_model(
+async def _call_model(model, images, note, *, system_prompt=SYSTEM_PROMPT, history=None, mode="solve"):
+    # Bound the entire provider call, including connection and reading the response.
+    seconds = 36 if mode == "document" or len(images) > 1 else 18 if images else 12
+    try:
+        return await asyncio.wait_for(_provider_call(
+            model, images, note, system_prompt=system_prompt, history=history, mode=mode
+        ), timeout=seconds)
+    except asyncio.TimeoutError as exc:
+        raise AIError(f"Timeout after {seconds}s") from exc
+
+
+async def _provider_call(
     model: str,
     images: list[bytes],
     note: str,
@@ -580,7 +595,7 @@ async def _call_model(
     global _client
     if _client is None:
         proxy = system_proxy()
-        kwargs: dict = {"timeout": httpx.Timeout(settings.ai_timeout_sec, connect=15.0)}
+        kwargs: dict = {"timeout": httpx.Timeout(settings.ai_timeout_sec, connect=5.0)}
         if proxy:
             kwargs["proxy"] = proxy
         _client = httpx.AsyncClient(**kwargs, limits=httpx.Limits(keepalive_expiry=45))
@@ -681,7 +696,7 @@ async def solve(
     models = list(settings.ai_models)
     if examples and len(models) == 1:
         models = models * 2
-    for model in models:
+    for index, model in enumerate(models):
         try:
             raw = await _call_model(
                 model,
@@ -699,6 +714,8 @@ async def solve(
                     continue
         except AIError as exc:
             errors.append(f"{model}: {exc}")
+            if str(exc).startswith("Timeout after") and index >= 1:
+                break
             text = str(exc)
             # ключ/доступ неверны — другие модели того же провайдера не помогут
             if re.search(r"HTTP (401|403)", text) or "API_KEY_INVALID" in text:

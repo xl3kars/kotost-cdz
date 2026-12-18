@@ -149,18 +149,24 @@ async def recognize(images, *, solve_photo=False, note="", history=None, diagram
     """Return МЭШ metadata, or the formatted solution of an ordinary photo."""
     system, request = OCR, "Распознай задания."
     if solve_photo:
-        system = ai.SYSTEM_PROMPT + "\n\n" + OCR.replace(
-            "Распознай только скриншоты ЦДЗ МЭШ.",
-            "Сначала определи тип текущего фото. Только для скриншотов ЦДЗ МЭШ действуют следующие правила распознавания.",
-        ).replace("верни [].", "сразу реши задание по общим правилам, начни с SOLUTION и новой строки. В этом случае JSON не нужен.")
+        system = ai.SYSTEM_PROMPT + """
+Реши только видимые задания сразу. Первая строка MESH_SOLUTION при видимом логотипе
+МЭШ, ЦДЗ или адресе uchebnik.mos.ru, иначе SOLUTION. Со следующей строки дай решение.
+Если данных недостаточно, вместо решения напиши NEED_CLARIFICATION и конкретный вопрос.
+"""
         if diagram is not None:
-            system += "\nТолько для ответа SOLUTION применяй правило ниже. Для МЭШ сохраняй JSON-массив.\n" + ai.INLINE_DIAGRAM
-        request = "Для МЭШ верни JSON-массив, для остальных фото — SOLUTION и решение.\n" + (note or "")
+            system += ai.INLINE_DIAGRAM
+        request = note or "Реши задания на фото."
 
-    for model in ai.settings.ai_models:
+    for model in (ai.settings.ai_models[:1] if solve_photo else ai.settings.ai_models):
         try:
             raw = await ai._call_model(model, images, request, system_prompt=system,
                                        history=history, mode="mesh")
+            if solve_photo and raw.lstrip().startswith("MESH_SOLUTION"):
+                answer = ai.parse_solution(raw.lstrip()[13:].lstrip(": \n"), diagram)
+                return [{"question": True, "solution": answer}] if answer else []
+            if solve_photo and raw.lstrip().startswith("NEED_CLARIFICATION"):
+                return ai.parse_solution(raw)
             if solve_photo and raw.lstrip().startswith("SOLUTION"):
                 return ai.parse_solution(raw.lstrip()[8:].lstrip(": \n"), diagram) or []
             if solve_photo and not raw.lstrip().startswith(("[", "```")):

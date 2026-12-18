@@ -290,11 +290,13 @@ async def _handle_task(
 
         task_text = (note or "").strip()
         history = _get_history(uid)
-        followup = bool(history) and ai.is_followup(task_text) and len(task_text) <= 400
+        followup = (kind == "text" and not images and bool(history)
+                    and ai.is_followup(task_text) and len(task_text) <= 400
+                    and not re.search(r"\d\s*[+−*/=^-]|[=]|\b(?:новое|следующее) задание", task_text, re.I))
+        if not followup:
+            history = []
 
         context_images = list(images or [])
-        if images and file_ids:
-            _remember_media(uid, file_ids, note or task_text)
         if kind == "text" and not context_images and followup and len(task_text) <= 200:
             context_images = await _download_context_images(bot, uid)
         if not images and not followup:
@@ -383,13 +385,14 @@ async def _handle_task(
                         photo_answer = result
                     elif result:
                         marked = True
+                        photo_answer = result[0].get("solution")
                         if not any(shot.get("question") for shot in result):
                             await status.edit_text("📚 Вижу ЦДЗ, но не вижу условия. Открой задание и пришли скрин с вопросом.")
                             return
                 if marked:
                     kind = "mesh"
                     text_only = False
-                    diagram_spec = {}
+                    diagram_spec = diagram_spec or {}
                     history = []
                     await status.edit_text("📚 <b>О, вижу ЦДЗ!</b> Сейчас решу и пришлю ответ с картинкой.")
                     task_text = ("Реши только видимые задания ЦДЗ по скриншотам. Сохрани номера, "
@@ -440,6 +443,11 @@ async def _handle_task(
 
         duration_ms = int((time.monotonic() - started) * 1000)
 
+        if answer.strip().startswith("NEED_CLARIFICATION"):
+            question = answer.strip().removeprefix("NEED_CLARIFICATION").lstrip(": \n")
+            await status.edit_text(question or "Пришли условие крупнее, пожалуйста.")
+            return
+
         if kind == "mesh" and answer.strip() == "NO_TASK":
             await status.edit_text("📚 Пришли скрин с самим условием ЦДЗ, чтобы я мог его решить.")
             return
@@ -456,6 +464,11 @@ async def _handle_task(
             await delivered(kind, duration_ms)
             log.info("solved user=%s kind=%s ms=%s", uid, kind, duration_ms)
 
+        if not followup:
+            _dialog.pop(uid, None)
+            _last_media.pop(uid, None)
+        if images and file_ids:
+            _remember_media(uid, file_ids, note or task_text)
         if document:
             _last_media.pop(uid, None)
             _remember(uid, "user", f"Работа {kind.upper()}")
@@ -693,8 +706,6 @@ async def on_task_media(
             note = item.caption.strip()
             break
 
-    if file_ids:
-        _remember_media(int(user["id"]), file_ids, note)
 
     await _handle_task(
         message,
